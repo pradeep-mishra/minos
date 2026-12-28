@@ -1,7 +1,9 @@
-//! Turns the codes a keyboard sends into the characters and keys they mean, on a US keyboard.
+//! Turns the codes a keyboard sends ("scan codes") into the characters and keys they mean, on a US
+//! keyboard.
 //!
-//! A key sends one code when it goes down and another when it comes up; some send several. So the
-//! decoder has to remember what came before: whether Shift is held, whether Caps Lock is on.
+//! A key sends one code when it goes down ("make code") and another when it comes up ("break
+//! code"); some send several. So the decoder has to remember what came before: whether Shift is
+//! held, whether Caps Lock is on.
 
 /// A key that means something to minos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +117,8 @@ impl KeyDecoder {
     }
 
     /// Understands a code that was announced as extended. Most of these keys mean nothing to minos.
-    /// The number pad's Enter is among them: without the announcement, its code is the main Enter's.
+    /// The number pad's Enter is among them: without the announcement, its code is the main
+    /// Enter's.
     fn decode_extended(&mut self, code: u8) -> Option<Key> {
         let is_down = code & RELEASED == 0;
         match code & !RELEASED {

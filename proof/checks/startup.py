@@ -22,6 +22,9 @@ emulator's last read of the bootloader file to the prompt."""
 
 READ_EVENT = "scsi_disk_dma_command_READ"
 """The emulator's own name for a read from the stick, in its log."""
+LOG_WORDS = ["-trace", READ_EVENT, "-msg", "timestamp=on"]
+"""Words for the emulator that make it write each of those reads to its log, with the time. They
+change nothing about the PC in it."""
 READ_LINE = re.compile(rf"(\S+)Z {READ_EVENT} .*\(sector (\d+), count (\d+)\)")
 """A line of that log: when, from which sector, and how many."""
 PICTURES_IN_A_ROW = 6
@@ -51,27 +54,33 @@ def startup_time(run, evidence):
 
 
 def time_start(run, evidence, bootloader, number):
-    """Starts minos once and gives its two times in seconds, or none if there was no prompt.
+    """Starts minos once, without a window, and gives its two times."""
+    with run.start(evidence, *LOG_WORDS) as pc:
+        return time_prompt(pc, evidence, bootloader, number)
+
+
+def time_prompt(pc, evidence, bootloader, number):
+    """Waits for the prompt of an emulator that has just been started with `LOG_WORDS`. Gives the
+    two times of that start in seconds, or none if there was no prompt.
 
     Whatever this does meanwhile slows the start itself. So it only listens until the bootloader has
     been read, then takes pictures as fast as they come, and reads them afterwards.
     """
-    with run.start(evidence, "-trace", READ_EVENT, "-msg", "timestamp=on") as pc:
-        # The emulator's log uses the clock of the day; this is the start on that clock.
-        started = time.time() - (time.monotonic() - pc.started)
-        deadline = started + START_LIMIT
-        while not reads_of(bootloader, pc.printed) and time.time() < deadline:
-            time.sleep(0.005)
-        prompt_seen, picture = first_prompt(pc, deadline)
-        if picture is None:
-            pc.save_look(f"start-{number}-without-a-prompt")
-            return {"start": None, "own share": None}
-        evidence.save(f"start-{number:02}.png", picture.to_png())
-        last_read = reads_of(bootloader, pc.printed)[-1]
-        return {
-            "start": round(prompt_seen - started, 3),
-            "own share": round(prompt_seen - last_read, 3),
-        }
+    # The emulator's log uses the clock of the day; this is the start on that clock.
+    started = time.time() - (time.monotonic() - pc.started)
+    deadline = started + START_LIMIT
+    while not reads_of(bootloader, pc.printed) and time.time() < deadline:
+        time.sleep(0.005)
+    prompt_seen, picture = first_prompt(pc, deadline)
+    if picture is None:
+        pc.save_look(f"start-{number}-without-a-prompt")
+        return {"start": None, "own share": None}
+    evidence.save(f"start-{number:02}.png", picture.to_png())
+    last_read = reads_of(bootloader, pc.printed)[-1]
+    return {
+        "start": round(prompt_seen - started, 3),
+        "own share": round(prompt_seen - last_read, 3),
+    }
 
 
 def reads_of(sectors, log):

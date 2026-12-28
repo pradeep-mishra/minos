@@ -2,8 +2,9 @@
 //! keyboard is looked at often enough. It is never used to tell the time.
 //!
 //! The timer is part of the "local APIC", a small unit inside every 64-bit processor that also
-//! delivers its interrupts. Older processors reach the unit's registers through memory; the
-//! firmware may have switched a newer one to a faster way. Both are used here as they are found.
+//! delivers its interrupts. Older processors reach the unit's registers through memory ("xAPIC");
+//! the firmware may have switched a newer one to a faster way ("x2APIC"), through "model-specific
+//! registers" (MSRs). Both are used here as they are found.
 
 use core::arch::naked_asm;
 
@@ -16,9 +17,9 @@ use x86_64::structures::idt::InterruptDescriptorTable;
 
 use crate::keyboard;
 
-/// The timer's interrupt number. The first 32 numbers belong to the processor's faults.
+/// The timer's interrupt number ("vector"). The first 32 numbers belong to the processor's faults.
 const TIMER_INTERRUPT: u8 = 32;
-/// The number for interrupts that were taken back at the last moment.
+/// The number for interrupts that were taken back at the last moment ("spurious interrupts").
 const TAKEN_BACK_INTERRUPT: u8 = 255;
 
 /// What the timer counts down from, again and again. On a timer of 24 MHz that gives 100 looks a
@@ -26,19 +27,19 @@ const TAKEN_BACK_INTERRUPT: u8 = 255;
 /// harm. A fixed number needs no measuring at startup, which would mean waiting.
 const COUNT: u32 = 24_000_000 / 100;
 
-/// The unit's registers, by their place in memory.
+/// The unit's registers, by their place in memory. The names in quotes are the manuals'.
 #[derive(Clone, Copy)]
 #[repr(u32)]
 enum Register {
-    /// Written when an interrupt has been dealt with.
+    /// Written when an interrupt has been dealt with: "EOI".
     EndOfInterrupt = 0x0b0,
-    /// Switches the whole unit on.
+    /// Switches the whole unit on: "spurious interrupt vector register".
     Switch = 0x0f0,
-    /// What the timer does when it reaches zero.
+    /// What the timer does when it reaches zero: "LVT timer register".
     TimerAction = 0x320,
-    /// What the timer counts down from. Writing it starts the timer.
+    /// What the timer counts down from: "initial count". Writing it starts the timer.
     TimerCount = 0x380,
-    /// By how much the timer's clock is slowed down.
+    /// By how much the timer's clock is slowed down: "divide configuration".
     TimerDivider = 0x3e0,
 }
 
@@ -76,7 +77,7 @@ pub fn add_handler(handlers: &mut InterruptDescriptorTable) {
 pub fn start() {
     /// Bit 8 of the switch register.
     const ON: u32 = 1 << 8;
-    /// Bit 17 of the action register: start again after reaching zero.
+    /// Bit 17 of the action register: start again after reaching zero ("periodic mode").
     const AGAIN_AND_AGAIN: u32 = 1 << 17;
     /// The divider's odd way to write "by one".
     const FULL_SPEED: u32 = 0b1011;
@@ -93,9 +94,10 @@ pub fn start() {
 }
 
 /// Tells the PC's two old interrupt controllers to let nothing through. minos uses no device that
-/// interrupts, and their numbers would be taken for faults.
+/// interrupts, and their numbers would be taken for faults. Each is a "programmable interrupt
+/// controller" (PIC), of the kind called 8259.
 fn silence_old_interrupts() {
-    /// Where each controller takes the list of what to hold back.
+    /// Where each controller takes the list of what to hold back ("interrupt mask").
     const HOLD_BACK_PORTS: [u16; 2] = [0x21, 0xa1];
     /// One bit for each of a controller's 8 lines.
     const EVERYTHING: u8 = 0xff;

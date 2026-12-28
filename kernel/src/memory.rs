@@ -1,5 +1,8 @@
 //! The PC's memory: how much there is, and the one place that hands it out, page by page. Nothing
 //! is ever given back, because minos takes memory only at startup.
+//!
+//! Such a part is called a "physical memory allocator" or "page allocator". One as simple as this,
+//! which only moves a mark forward, is a "bump allocator".
 
 use shared::handover::{MemoryArea, PAGE_SIZE};
 

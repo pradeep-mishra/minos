@@ -1,5 +1,8 @@
 //! The firmware's services, as the bootloader uses them. Every answer is checked here, and every
 //! refusal becomes one of the reasons a person can be told.
+//!
+//! UEFI has two groups of them. The "boot services" exist only until the bootloader ends them; the
+//! "runtime services", such as the restart call, stay for as long as the PC is on.
 
 use core::ffi::c_void;
 use core::ptr::{null, null_mut};
@@ -31,7 +34,7 @@ impl Firmware {
         }
     }
 
-    /// The services that exist only until the kernel takes over.
+    /// The services that exist only until the kernel takes over ("boot services").
     fn boot_services(&self) -> &BootServices {
         // SAFETY: `new` was given the firmware's real table, and the firmware keeps both tables in
         // place until its control ends.
@@ -39,6 +42,9 @@ impl Firmware {
     }
 
     /// Finds the interface of a kind that a certain thing offers, such as the files of a disk.
+    ///
+    /// UEFI calls an interface a "protocol", the thing that offers it a "handle", and tells the
+    /// kinds apart by a long number each, a "GUID".
     pub fn interface<T>(&self, thing: Handle, kind: &Guid) -> Option<*mut T> {
         let mut interface: *mut c_void = null_mut();
         // SAFETY: both pointers are to values that live through the call.
@@ -94,8 +100,8 @@ impl Firmware {
         }
     }
 
-    /// Takes room for the firmware's memory list, with some to spare: taking memory makes the list
-    /// longer.
+    /// Takes room for the firmware's memory list ("memory map"), with some to spare: taking memory
+    /// makes the list longer.
     pub fn take_room_for_memory_map(&self) -> Result<MemoryMap, CannotStart> {
         /// Entries to spare.
         const SPARE_ENTRIES: usize = 64;
@@ -143,8 +149,8 @@ impl Firmware {
         }
     }
 
-    /// Ends the firmware's control of the PC, and leaves in `map` the memory list as it is then.
-    /// After this only its restart call still works.
+    /// Ends the firmware's control of the PC (UEFI's `ExitBootServices` call), and leaves in `map`
+    /// the memory list as it is then. After this only its restart call still works.
     pub fn end(&self, map: &mut MemoryMap) -> Result<(), CannotStart> {
         /// The firmware refuses if its memory list has changed since it was read, which its own
         /// work in between can cause. Then the list is read once more.
@@ -163,7 +169,7 @@ impl Firmware {
         Err(CannotStart::FirmwareRefused)
     }
 
-    /// Address of the firmware's call that restarts the PC or switches it off.
+    /// Address of the firmware's call that restarts the PC or switches it off (`ResetSystem`).
     pub fn reset_system_address(&self) -> u64 {
         // SAFETY: `new` was given the firmware's real table, and this part of it stays in place.
         let reset_system = unsafe { (*(*self.system_table).runtime_services).reset_system };
@@ -200,7 +206,7 @@ impl Firmware {
     }
 }
 
-/// The firmware's list of the PC's memory.
+/// The firmware's list of the PC's memory ("UEFI memory map").
 pub struct MemoryMap {
     /// Where the list is.
     address: u64,
@@ -210,7 +216,7 @@ pub struct MemoryMap {
     size: usize,
     /// Bytes from one entry to the next. Newer firmware may use longer entries than we know.
     entry_size: usize,
-    /// The firmware's number for this state of the list.
+    /// The firmware's number for this state of the list ("map key").
     key: usize,
 }
 

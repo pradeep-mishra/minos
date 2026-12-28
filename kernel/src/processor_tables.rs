@@ -1,5 +1,7 @@
 //! The tables the processor itself reads while minos runs: which kinds of memory there are, which
 //! stack to use when all else has failed, and which function to call for each fault or interrupt.
+//!
+//! They are known by their short names: GDT, TSS and IDT, in that order.
 
 use shared::handover::Handover;
 use x86_64::VirtAddr;
@@ -16,17 +18,20 @@ const CRASH_STACK_SIZE: usize = 16 * 1024;
 
 /// The processor's number for the crash stack: fault handlers name it to run on it. They need a
 /// stack of their own because the usual one may be the very thing that is broken.
+///
+/// It is a place in the "interrupt stack table" (IST), which is part of the TSS. The library counts
+/// from 0; the processor's manuals call this first one IST1.
 pub const CRASH_STACK_INDEX: u16 = 0;
 
 /// The tables, and the memory of the crash stack.
 struct Tables {
-    /// The old "segments", of which a 64-bit processor uses little more than the names. It still
-    /// wants a table with one for code and one for data.
+    /// The "global descriptor table" (GDT): the old "segments", of which a 64-bit processor uses
+    /// little more than the names. It still wants a table with one for code and one for data.
     segments: GlobalDescriptorTable,
-    /// Tells the processor where the crash stack is.
+    /// The "task state segment" (TSS): tells the processor where the crash stack is.
     stacks: TaskStateSegment,
-    /// The function to call for each of the 256 faults and interrupts. Not there until startup
-    /// makes it.
+    /// The "interrupt descriptor table" (IDT): the function to call for each of the 256 faults and
+    /// interrupts. Not there until startup makes it.
     handlers: Option<InterruptDescriptorTable>,
     /// The crash stack itself.
     crash_stack: CrashStack,

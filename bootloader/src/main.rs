@@ -1,6 +1,6 @@
-//! The bootloader: the UEFI program the PC's firmware starts from the USB stick. It finds the
-//! kernel file, checks that it is whole, puts it in memory, collects what the kernel must know,
-//! ends the firmware's control and jumps to the kernel.
+//! The bootloader: the UEFI program ("UEFI application") the PC's firmware starts from the USB
+//! stick. It finds the kernel file, checks that it is whole, puts it in memory, collects what the
+//! kernel must know, ends the firmware's control ("exit boot services") and jumps to the kernel.
 //!
 //! When it cannot do that, it says why on the screen and stops.
 
@@ -23,8 +23,9 @@ use uefi_raw::{Handle, Status};
 use crate::firmware::Firmware;
 use crate::screen::Screen;
 
-/// The first function, called by the firmware. `program` stands for this program itself, and
-/// `system_table` holds the way to everything the firmware offers.
+/// The first function ("entry point"), called by the firmware. `program` stands for this program
+/// itself (its "image handle"), and `system_table`, the "UEFI system table", holds the way to
+/// everything the firmware offers.
 // SAFETY: no other function in the bootloader has this name.
 #[unsafe(no_mangle)]
 extern "efiapi" fn efi_main(program: Handle, system_table: *mut SystemTable) -> Status {
@@ -62,7 +63,7 @@ fn stop() -> ! {
     }
 }
 
-/// Rust's failure hook, for a mistake in the bootloader's own code.
+/// Rust's failure hook ("panic handler"), for a mistake in the bootloader's own code.
 #[panic_handler]
 fn stop_after_failure(_failure: &PanicInfo) -> ! {
     stop()

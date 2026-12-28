@@ -9,7 +9,7 @@ const MOST_LINES: usize = 100;
 #[derive(Debug)]
 pub struct History {
     /// The lines kept. Line number 1 goes to the first place, number 101 there again, and so on, so
-    /// that a new line always takes the place of the oldest.
+    /// that a new line always takes the place of the oldest (a "ring buffer").
     lines: [TypedLine; MOST_LINES],
     /// How many lines were ever added, which is also the number of the latest.
     latest_number: u64,

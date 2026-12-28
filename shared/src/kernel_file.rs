@@ -1,7 +1,8 @@
 //! Checks that the kernel file is whole before anything in it is used, and says what it holds.
 //!
 //! The kernel is a standard ELF file. It starts with a header, which says where two tables are. One
-//! lists the segments: which bytes of the file belong at which address in memory. The other, the
+//! lists the segments: which bytes of the file belong at which address in memory. Its entries are
+//! called "program headers", and those of the other "section headers". That other table, the
 //! section table, is of no use here, but the linker writes it last. So where it ends is where the
 //! file must end, and a file that was cut short is noticed, wherever the cut is.
 
@@ -13,19 +14,21 @@ const HEADER_LENGTH: usize = 64;
 /// The length of one entry in the table of segments.
 const SEGMENT_ENTRY_LENGTH: usize = 56;
 
-/// How the header of a kernel file must start: the mark of every ELF file, then 2 for 64-bit
-/// numbers, 1 for the lowest byte first, and 1 for the only version there is.
+/// How the header of a kernel file must start: the mark of every ELF file ("magic number"), then 2
+/// for 64-bit numbers, 1 for the lowest byte first ("little-endian"), and 1 for the only version
+/// there is.
 const MARK: [u8; 7] = *b"\x7fELF\x02\x01\x01";
-/// The header's word for a program that runs at one fixed address.
+/// The header's word for a program that runs at one fixed address: `ET_EXEC`.
 const FIXED_ADDRESS_PROGRAM: u16 = 2;
-/// The header's word for a 64-bit Intel/AMD processor.
+/// The header's word for a 64-bit Intel/AMD processor: `EM_X86_64`.
 const INTEL_AMD_64_BIT: u16 = 62;
 
-/// The kind of entry in the table of segments that belongs in memory. Others are notes for tools.
+/// The kind of entry in the table of segments that belongs in memory: `PT_LOAD`. Others are notes
+/// for tools.
 const LOADED: u32 = 1;
-/// Set in an entry's flags when the segment is code the processor may run.
+/// Set in an entry's flags when the segment is code the processor may run: `PF_X`.
 const RUNNABLE: u32 = 1;
-/// Set in an entry's flags when the kernel may write to the segment.
+/// Set in an entry's flags when the kernel may write to the segment: `PF_W`.
 const WRITABLE: u32 = 2;
 
 /// Why a kernel file cannot be used.
@@ -44,7 +47,7 @@ pub struct KernelFile<'a> {
     contents: &'a [u8],
     /// Its table of segments.
     segment_table: &'a [u8],
-    /// The address of the kernel's first instruction.
+    /// The address of the kernel's first instruction ("entry point").
     entry_address: u64,
 }
 

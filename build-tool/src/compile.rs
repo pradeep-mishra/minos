@@ -15,7 +15,8 @@ const SETTING_SEPARATOR: &str = "\u{1f}";
 pub fn build_image(project: &Path, edition: Edition) -> Result<(), String> {
     let bootloader = compile(project, "bootloader", "x86_64-unknown-uefi", &[], &[])?;
 
-    // The kernel runs at one fixed address, so it needs no code that works at any address.
+    // The kernel runs at one fixed address, so it needs no code that works at any address
+    // ("position-independent code"). The layout is a "linker script".
     let layout = project.join("kernel/memory-layout.ld");
     let kernel_settings = [
         "-Crelocation-model=static".to_string(),

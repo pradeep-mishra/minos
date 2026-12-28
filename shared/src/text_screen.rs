@@ -1,4 +1,5 @@
 //! The text screen minos uses while it runs: a grid of letters on the dark ground, which scrolls.
+//! On other systems it is called the "console".
 //!
 //! It remembers what stands in each cell, and redraws only the cells that change. That is what
 //! keeps scrolling quick on a large screen.

@@ -7,7 +7,7 @@ use crate::look::{
 };
 use crate::picture::Picture;
 
-/// A picture divided into equal cells, one letter each.
+/// A picture divided into equal cells, one letter each ("character cells").
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Grid {
     /// Where to draw.

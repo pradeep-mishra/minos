@@ -1,6 +1,6 @@
 //! The processor's own description of itself. A processor answers numbered questions about itself
 //! through one instruction, `cpuid`, always with four numbers of 4 bytes. Names come as the
-//! characters inside those bytes.
+//! characters inside those bytes. The manuals call a question a "leaf".
 
 use core::arch::x86_64::__cpuid;
 use core::fmt::{self, Display, Formatter};
@@ -43,7 +43,7 @@ impl Display for Name {
     }
 }
 
-/// The processor's maker: `Intel`, `AMD`, or as the processor spells it.
+/// The processor's maker ("vendor string"): `Intel`, `AMD`, or as the processor spells it.
 pub fn maker() -> Name {
     let answer = __cpuid(0);
     // The processor gives the three parts of the name in this odd order.
@@ -55,7 +55,7 @@ pub fn maker() -> Name {
     }
 }
 
-/// The processor's model name.
+/// The processor's model name ("brand string").
 pub fn model() -> Name {
     /// The first of the later questions; it answers with the number of the last one.
     const LAST_QUESTION: u32 = 0x8000_0000;

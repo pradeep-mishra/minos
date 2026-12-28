@@ -1,5 +1,5 @@
-"""Drives one emulator without a window: presses keys on its built-in keyboard, takes pictures of
-its screen and reads them.
+"""Drives one emulator, without a window unless one is asked for: presses keys on its built-in
+keyboard, takes pictures of its screen and reads them.
 
 It is talked to through QEMU's own control channel (QMP): one line of JSON for each request and
 each answer, over a socket that is a file in the run's folder.
@@ -58,9 +58,9 @@ def key_for(character):
 class Emulator:
     """A running emulator. Used with `with`, so that it is always stopped at the end."""
 
-    def __init__(self, command, project, folder, evidence):
+    def __init__(self, command, project, folder, evidence, window=False):
         """Starts it with the given command, as a person in the project's folder would. `folder`
-        is a new one for its control files."""
+        is a new one for its control files. Without `window`, nothing shows on the Mac."""
         self.evidence = evidence
         self.events = []
         self.channel = None
@@ -69,12 +69,9 @@ class Emulator:
         # on some Macs, and minos stands still meanwhile. Into a pipe it takes no time.
         self.picture_pipe = os.path.join(folder, "picture")
         os.mkfifo(self.picture_pipe)
-        command = command + [
-            "-display",
-            "none",
-            "-qmp",
-            f"unix:{channel_file},server=on,wait=off",
-        ]
+        command = command + ["-qmp", f"unix:{channel_file},server=on,wait=off"]
+        if not window:
+            command += ["-display", "none"]
         evidence.note("command", command)
         self.started = time.monotonic()
         # The README's command turns into the emulator, so its process is the emulator's.
@@ -238,11 +235,12 @@ class Emulator:
             words = str(problem)
         self.evidence.save(f"{name}.txt", words.encode() + b"\n")
 
-    def wait_for(self, what, is_there, limit=ANSWER_LIMIT):
+    def wait_for(self, what, is_there, limit=ANSWER_LIMIT, still_limit=ANSWER_LIMIT):
         """Looks at the screen until `is_there` says yes to it, and gives that screen.
 
         Gives up after `limit` seconds, or sooner if minos has drawn something else and changed
-        nothing for as long as an answer may take: then waiting longer is no use."""
+        nothing for `still_limit` seconds, normally as long as an answer may take: then waiting
+        longer is no use."""
         started = last_change = time.monotonic()
         last_seen = None
         while True:
@@ -263,7 +261,7 @@ class Emulator:
             now = time.monotonic()
             if seen is None or seen != last_seen:
                 last_seen, last_change = seen, now
-            if now > started + limit or now > last_change + ANSWER_LIMIT:
+            if now > started + limit or now > last_change + still_limit:
                 waited = f"Waited {now - started:.0f} seconds for {what}."
                 raise Failure(f"{waited} On the screen then:\n{seen or 'Nothing drawn by minos.'}")
             time.sleep(LOOK_PAUSE)

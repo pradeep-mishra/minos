@@ -1,4 +1,7 @@
-"""Finds a file inside a USB image, by reading the image the way any FAT32 reader does."""
+"""Finds a file inside a USB image, by reading the image the way any FAT32 reader does.
+
+`build-tool/src/image.rs` explains how such an image is laid out, with the usual names of its parts.
+"""
 
 import struct
 from dataclasses import dataclass

@@ -6,6 +6,9 @@ their keyboards, reads their screens, and says which checks passed.
     python3 proof/verify.py --since VERSION    those a change since a saved version can reach
     python3 proof/verify.py --list             the name of each check and what it covers
     python3 proof/verify.py --doctor           whether the kit itself works on this Mac
+    python3 proof/verify.py --window           the one run with a real window and a person at it
+
+The last is no part of the first. It is done once, and only after the person has said yes to it.
 """
 
 import argparse
@@ -20,6 +23,10 @@ sys.dont_write_bytecode = True
 from kit import doctor, font  # noqa: E402
 from kit.checks import Failure, NotMeasured, Stage, find_all_checks  # noqa: E402
 from kit.project import Run, evidence_for, git, version_name  # noqa: E402
+from window_run import WINDOW_RUN  # noqa: E402
+
+SHARED_BY_ALL = ("proof/verify.py", "proof/kit/", "proof/font/")
+"""The parts of the kit every check goes through."""
 
 SIDE_BY_SIDE = 4
 """How many emulators run at once. More would slow each other down until checks run out of time."""
@@ -32,6 +39,11 @@ def main():
     words.add_argument("--since", metavar="VERSION", help="run what a change since then can reach")
     words.add_argument("--list", action="store_true", help="name every check")
     words.add_argument("--doctor", action="store_true", help="check the kit itself")
+    words.add_argument(
+        "--window",
+        action="store_true",
+        help="open one real window, with a person at it who has said yes to that",
+    )
     asked = words.parse_args()
 
     checks = find_all_checks()
@@ -43,6 +55,8 @@ def main():
     font.check_all_files()
     if asked.doctor:
         return doctor.examine(checks)
+    if asked.window:
+        return run_checks([WINDOW_RUN])
     if asked.only:
         unknown = set(asked.only) - {check.name for check in checks}
         if unknown:
@@ -61,7 +75,8 @@ def reached_since(version, checks):
     reached = set()
     for name in changed:
         turned = [check.name for check in checks if name.startswith(check.reached_by)]
-        if not turned:
+        # The static checks look at the kit's files too, which says nothing about the others.
+        if not turned or name.startswith(SHARED_BY_ALL):
             return checks
         reached.update(turned)
     return [check for check in checks if check.name in reached]

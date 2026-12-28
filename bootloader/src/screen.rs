@@ -1,4 +1,5 @@
-//! Finds the screen: the picture memory the firmware has already set up, at the size it chose.
+//! Finds the screen: the picture memory ("framebuffer") the firmware has already set up, at the
+//! size it chose. UEFI describes it through its "Graphics Output Protocol" (GOP).
 
 use shared::handover::PAGE_SIZE;
 use shared::picture::{ColourOrder, Picture};
@@ -8,13 +9,13 @@ use crate::firmware::Firmware;
 
 /// A screen minos can draw on.
 pub struct Screen {
-    /// The real address of its picture memory.
+    /// The real ("physical") address of its picture memory.
     address: u64,
     /// Pixels from left to right.
     width: u32,
     /// Pixels from top to bottom.
     height: u32,
-    /// Pixels in memory from the start of one row to the next.
+    /// Pixels in memory from the start of one row to the next ("stride" or "pitch").
     pixels_per_row: u32,
     /// The order of the colours inside a pixel.
     colour_order: ColourOrder,

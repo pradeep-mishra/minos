@@ -1,9 +1,13 @@
 //! Builds the kernel's memory layout: which address leads to which real memory, and what may be
 //! done there. The processor looks every address up in these tables.
 //!
+//! This is called "paging", and the tables are the "page tables". An address a program uses is a
+//! "virtual address"; the real one it leads to is a "physical address".
+//!
 //! The tables form a tree four levels deep, with 512 entries in each table. An entry of the lowest
 //! level stands for a page of 4 KB. An entry one level up can stand for a large page of 2 MB at
-//! once, which saves a whole table.
+//! once ("huge page"), which saves a whole table. From the top down, the processor's manuals call
+//! the four kinds of table PML4, PDPT, PD and PT; the `x86_64` library calls them level 4 to 1.
 
 use shared::cannot_start::CannotStart;
 use shared::handover::PAGE_SIZE;
@@ -29,14 +33,15 @@ pub enum Access {
     Code,
     /// All three. Only for the firmware's own code, and for the bootloader while it hands over.
     CodeAndData,
-    /// Read and write a device: every access goes straight to it, in order.
+    /// Read and write a device: every access goes straight to it, in order ("uncacheable").
     Device,
-    /// Write a picture: writes are gathered and sent in large pieces.
+    /// Write a picture: writes are gathered and sent in large pieces ("write combining").
     Picture,
 }
 
 impl Access {
-    /// The marks in a table entry that stand for this.
+    /// The marks ("flags") in a table entry that stand for this. "Not runnable" is the "NX bit"
+    /// ("no execute").
     fn flags(self) -> PageTableFlags {
         let present = PageTableFlags::PRESENT;
         let writable = PageTableFlags::WRITABLE;
@@ -54,7 +59,7 @@ impl Access {
                     | PageTableFlags::WRITE_THROUGH
             }
             // This mark alone stands for the second of the processor's kinds of memory, which
-            // `kernel_start` has set to "gather writes".
+            // `kernel_start` has set to "gather writes" (entry 1 of the PAT).
             Access::Picture => present | writable | not_runnable | PageTableFlags::WRITE_THROUGH,
         }
     }
@@ -77,13 +82,14 @@ impl<'a> AddressSpace<'a> {
         })
     }
 
-    /// Real address of the topmost table, which is what the processor needs to use the layout.
+    /// Real address of the topmost table, which is what the processor needs to use the layout. Its
+    /// register for that is CR3.
     pub fn top_table(&self) -> u64 {
         self.top_table
     }
 
-    /// Makes `page_count` pages from `address` on lead to the memory from `real_address` on. Both
-    /// must be the start of a page.
+    /// Makes `page_count` pages from `address` on lead to ("maps" them to) the memory from
+    /// `real_address` on. Both must be the start of a page.
     pub fn map(
         &mut self,
         address: u64,

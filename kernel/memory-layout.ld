@@ -1,13 +1,16 @@
 /*
- * Where each part of the kernel goes in memory.
+ * Where each part of the kernel goes in memory. This is a "linker script": the linker, which joins
+ * the compiled pieces into one program, follows it.
  *
  * The first address is KERNEL_LOWEST_ADDRESS in shared/src/handover.rs. Every part starts on a page
  * of its own, because protection works by whole pages: code can be run but not written, data can
  * be written but not run.
  */
 
+/* The kernel's first function ("entry point"). */
 ENTRY(start_kernel)
 
+/* The parts the bootloader puts in memory ("segments", listed in the file's "program headers"). */
 PHDRS
 {
     constants PT_LOAD FLAGS(4); /* read */
@@ -15,6 +18,7 @@ PHDRS
     data      PT_LOAD FLAGS(6); /* read and write */
 }
 
+/* What the compiler made ("sections", with their usual names), and which part each goes to. */
 SECTIONS
 {
     . = 0xffffffff80000000;

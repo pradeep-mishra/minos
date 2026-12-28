@@ -1,11 +1,12 @@
-//! Dates and times: from what the PC's clock chip holds to a date, and from two dates to the time
-//! between them.
+//! Dates and times: from what the PC's clock chip ("real-time clock", RTC) holds to a date, and
+//! from two dates to the time between them.
 
 use core::fmt::{self, Display, Formatter};
 
 /// Set in [`ClockReading::format`] when the hours go from 0 to 23 instead of from 1 to 12.
 const HOURS_TO_24: u8 = 1 << 1;
-/// Set in [`ClockReading::format`] when a register holds a plain number, not two decimal digits.
+/// Set in [`ClockReading::format`] when a register holds a plain number, not two decimal digits
+/// ("binary-coded decimal", BCD).
 const PLAIN_NUMBERS: u8 = 1 << 2;
 /// Set in [`ClockReading::hour`] in the afternoon, on a 12-hour clock.
 const AFTERNOON: u8 = 1 << 7;
@@ -25,8 +26,9 @@ pub struct ClockReading {
     pub month: u8,
     /// Register 9: the last two digits of the year. The century is taken to be 2000.
     pub year: u8,
-    /// Register 11, which says how to read the others: bit 1 set means a 24-hour clock, bit 2 set
-    /// means plain numbers instead of one decimal digit in each half of the byte.
+    /// Register 11 ("status register B"), which says how to read the others: bit 1 set means a
+    /// 24-hour clock, bit 2 set means plain numbers instead of one decimal digit in each half of
+    /// the byte.
     pub format: u8,
 }
 

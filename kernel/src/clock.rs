@@ -1,5 +1,6 @@
 //! The driver for the PC's clock chip, the only source of time: it goes on counting when the PC is
-//! off.
+//! off. It is known as the "real-time clock" (RTC) or, after the chip it shares with some old
+//! settings, as "the CMOS clock".
 
 use shared::calendar::{ClockReading, DateTime, ElapsedTime};
 use x86_64::instructions::port::Port;
@@ -50,9 +51,9 @@ fn read() -> DateTime {
 
 /// Reads all registers. Gives nothing while the chip is changing them.
 fn read_registers() -> Option<ClockReading> {
-    /// The register that tells whether a change is going on.
+    /// The register that tells whether a change is going on: "status register A".
     const STATE_REGISTER: u8 = 10;
-    /// Its bit for that.
+    /// Its bit for that: "update in progress".
     const CHANGING: u8 = 1 << 7;
 
     (read_register(STATE_REGISTER) & CHANGING == 0).then(read_registers_as_they_are)

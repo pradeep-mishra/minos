@@ -4,12 +4,17 @@ minos."""
 import ast
 import json
 import re
+import shutil
 from pathlib import Path
 
 from kit.checks import PROGRAMS, Failure, Stage, check, expect_equal
 
 SOURCES = PROGRAMS + ("proof/",)
 """Whatever holds code."""
+
+WAITING = {"crash_message": "plan 4 shows crashes with it"}
+"""Files of the shared library that no program uses yet, and what they wait for. Plan 4 removes the
+last one."""
 
 PC_KERNEL = ["--package", "kernel", "--target", "x86_64-unknown-none"]
 PC_BOOTLOADER = ["--package", "bootloader", "--target", "x86_64-unknown-uefi"]
@@ -99,21 +104,66 @@ def warnings(run, evidence):
 )
 def unused_code(run, evidence):
     """The compiler finds unused code inside a program, but not what a library offers and nobody
-    takes. So every public name of the shared library must appear a second time in the programs."""
-    code = {
-        name: without_comments_and_words(text)
-        for name, text in source_files(run, ".rs")
-        if not name.startswith("proof/")
-    }
-    all_words = re.findall(r"\w+", " ".join(code.values()))
-    unused = []
-    for name, text in code.items():
-        if name.startswith("shared/"):
-            kinds = "fn|const|static|struct|enum|type|trait"
-            for item in re.findall(rf"\bpub (?:(?:const|unsafe) )*(?:{kinds}) (\w+)", text):
-                if all_words.count(item) < 2:
-                    unused.append(f"{name}: {item}")
-    fail_if_any("Offered by the shared library, used by no program:", unused)
+    takes. So in a copy the shared library is made a part of each program, and the compiler is asked
+    there. What it finds unused in every program is used by none.
+
+    What only the tests use, or only other unused code, counts as unused. A file that waits for a
+    later plan counts as used, and so does what it uses."""
+    crash_test = [*PC_KERNEL, "--features", "crash-test"]
+    unused = set.intersection(
+        unused_when_built_in(run, "bootloader", PC_BOOTLOADER),
+        unused_when_built_in(run, "kernel", PC_KERNEL),
+        unused_when_built_in(run, "kernel", crash_test),
+    )
+    evidence.note("counted as used, though no program uses it yet", WAITING)
+    fail_if_any("Offered by the shared library, used by no program:", sorted(unused))
+
+
+def unused_when_built_in(run, program, words):
+    """What the compiler calls unused in the shared library, once it is a part of this program."""
+    copy = run.new_folder() / "minos"
+    shutil.copytree(run.project, copy, ignore=shutil.ignore_patterns("target", "image"))
+    sources = copy / program / "src"
+    library = sources / "shared"
+    shutil.move(str(copy / "shared" / "src"), str(library))
+    (copy / "shared" / "src").mkdir()
+    (copy / "shared" / "src" / "lib.rs").write_text("#![no_std]\n")
+
+    # Inside a program, the library's own paths and the program's paths to it start elsewhere.
+    for path in library.rglob("*.rs"):
+        path.write_text(path.read_text().replace("crate::", "crate::shared::"))
+    for path in sources.rglob("*.rs"):
+        if library not in path.parents:
+            text = re.sub(r"(?<![\w:])shared::", "crate::shared::", path.read_text())
+            path.write_text(text)
+    library_start = (library / "lib.rs").read_text().replace("#![no_std]\n", "")
+    for name in WAITING:
+        if f"pub mod {name};" not in library_start:
+            raise Failure(f"The shared library has no file {name} that could wait for a plan.")
+        waiting = f"#[allow(dead_code)]\npub mod {name};"
+        library_start = library_start.replace(f"pub mod {name};", waiting)
+    (library / "mod.rs").write_text(library_start)
+    (library / "lib.rs").unlink()
+    main = sources / "main.rs"
+    main.write_text(main.read_text().replace("\nmod ", "\nmod shared;\nmod ", 1))
+
+    # One build folder for all copies, so that the downloaded libraries are compiled once.
+    words = ["cargo", "check", "--locked", *words, "--message-format", "json"]
+    words += ["--target-dir", str(run.project / "target" / "unused-code")]
+    result = run.command(words, folder=copy)
+    if result.returncode != 0:
+        raise Failure(f"The {program} does not build in the copy.\n{result.stdout}")
+    unused = set()
+    for line in result.stdout.splitlines():
+        message = json.loads(line).get("message") if line.startswith("{") else None
+        if not message or (message["code"] or {}).get("code") != "dead_code":
+            continue
+        for place in message["spans"]:
+            _, inside, file = place["file_name"].partition(f"{program}/src/shared/")
+            if place["is_primary"] and inside:
+                code = place["text"][0]["text"].strip()
+                unused.add(f"shared/src/{file}, line {place['line_start']}: {code}")
+    return unused
 
 
 @check(

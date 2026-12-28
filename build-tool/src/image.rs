@@ -5,15 +5,19 @@
 //! ```text
 //! sector 0         the partition table (MBR): "one partition, from sector 2048 on"
 //! sector 2048      the start of that partition, a FAT32 file system:
-//!   + 0              its description: how big everything is
-//!   + 1              a hint about free space
+//!   + 0              its description (boot sector, with the BPB): how big everything is
+//!   + 1              a hint about free space (FSInfo)
 //!   + 6              a second copy of the two above
 //!   + 32             the file allocation table (FAT), then a second copy of it
 //!   after those      the data: folders and files, cut into clusters
 //! ```
 //!
 //! A cluster is the unit in which FAT32 gives out room; here it is one sector. The table has one
-//! number for each cluster: the number of the next cluster of the same file, or "this is the last".
+//! number for each cluster: the number of the next cluster of the same file, or "this is the last"
+//! ("end of chain").
+//!
+//! BPB is short for "BIOS parameter block". A partition that UEFI firmware starts programs from is
+//! called an "EFI system partition" (ESP).
 
 /// Bytes in a sector.
 const SECTOR_SIZE: usize = 512;
@@ -39,7 +43,7 @@ const CLUSTERS: usize = PARTITION_SECTORS - RESERVED_SECTORS - TABLE_COPIES * TA
 /// The table entry of a file's last cluster.
 const LAST_IN_FILE: u32 = 0x0fff_ffff;
 
-/// Bytes in a folder's entry for one file.
+/// Bytes in a folder's entry for one file ("directory entry").
 const FOLDER_ENTRY_SIZE: usize = 32;
 /// Marks a folder entry as a folder.
 const IS_FOLDER: u8 = 0x10;
@@ -51,11 +55,11 @@ const IS_VOLUME_NAME: u8 = 0x08;
 /// source twice gives the same image.
 const FILE_DATE: u16 = 1 << 5 | 1;
 
-/// A fixed number that tells this file system from others.
+/// A fixed number that tells this file system from others ("volume ID").
 const VOLUME_NUMBER: u32 = 0x6d69_6e6f;
-/// The name of the file system, filled up with spaces.
+/// The name of the file system ("volume label"), filled up with spaces.
 const VOLUME_NAME: &[u8; 11] = b"MINOS      ";
-/// The last two bytes of every sector a PC might start from.
+/// The last two bytes of every sector a PC might start from ("boot signature").
 const START_SECTOR_MARK: [u8; 2] = [0x55, 0xaa];
 
 /// FAT32 may only be called that from this many clusters on; with fewer, firmware would read the
@@ -65,7 +69,7 @@ const _: () = assert!(CLUSTERS >= 65_525);
 /// Makes the whole image.
 ///
 /// The bootloader gets the one path at which every UEFI firmware looks for a program to start on a
-/// USB stick. The kernel stands beside it, in the first folder.
+/// USB stick: `\EFI\BOOT\BOOTX64.EFI`. The kernel stands in the first folder ("root directory").
 pub fn image_with(bootloader: &[u8], kernel: &[u8]) -> Result<Vec<u8>, String> {
     let mut image = Image::new();
     let bootloader = image.add_file(bootloader, "bootloader")?;
@@ -139,7 +143,7 @@ impl Place {
 
 /// A folder's entry for one file or folder.
 struct Entry {
-    /// Eight characters of name and three of extension, filled up with spaces.
+    /// Eight characters of name and three of extension, filled up with spaces ("8.3 name").
     name: &'static [u8; 11],
     /// What it is.
     kind: u8,
@@ -260,7 +264,7 @@ impl Image {
     /// Writes the partition table, in the disk's first sector.
     fn write_partition_table(&mut self) {
         let mut entry = [0; 16];
-        put(&mut entry, 1, &[0xfe, 0xff, 0xff]); // its start in an old form nobody uses now
+        put(&mut entry, 1, &[0xfe, 0xff, 0xff]); // its start in an old form nobody uses now (CHS)
         put(&mut entry, 4, &[0xef]); // its kind: a partition UEFI firmware starts from
         put(&mut entry, 5, &[0xfe, 0xff, 0xff]); // its end in that old form
         put(&mut entry, 8, &(PARTITION_START as u32).to_le_bytes());

@@ -1,4 +1,6 @@
 //! The one thing the kernel still asks of the PC's firmware: to restart the PC or switch it off.
+//! The call for it is one of UEFI's "runtime services", which stay when the bootloader has ended
+//! the rest.
 
 use core::ptr::null;
 

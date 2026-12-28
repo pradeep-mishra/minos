@@ -73,11 +73,12 @@ class Run:
         """Removes everything but the evidence."""
         shutil.rmtree(self.folder, ignore_errors=True)
 
-    def command(self, words):
-        """Runs a command in the fresh copy and gives its result, with all it printed."""
+    def command(self, words, folder=None):
+        """Runs a command in the fresh copy, or in another folder of this run, and gives its result
+        with all it printed."""
         return subprocess.run(
             words,
-            cwd=self.project,
+            cwd=folder or self.project,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -111,9 +112,10 @@ class Run:
         folder.mkdir()
         return folder
 
-    def start(self, evidence, *extra_words, image=None):
-        """Starts minos with the README's start command and no window. The settings stay the
-        README's; words added here only say what this check needs besides."""
+    def start(self, evidence, *extra_words, image=None, window=False):
+        """Starts minos with the README's start command and no window; only the window run asks for
+        one. The settings stay the README's; words added here only say what this check needs
+        besides."""
         image = image or self.copy_of_image()
         command = readme_command(START, self.project / "README.md")
         command += ["-set", f"drive.stick.file={image}", *extra_words]
@@ -121,7 +123,7 @@ class Run:
         # Each time Cargo is asked to run the build tool, it first puts the tool in its place anew.
         # Another start at that very moment would not find it, so they go one by one.
         with self.cargo_lock:
-            pc = Emulator(command, self.project, folder, evidence)
+            pc = Emulator(command, self.project, folder, evidence, window)
         drives = [drive["inserted"]["file"] for drive in pc.ask("query-block") if "inserted" in drive]
         if str(image) not in drives:
             pc.stop()

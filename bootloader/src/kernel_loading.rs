@@ -1,4 +1,5 @@
-//! Reads the kernel file from the stick minos was started from, and puts its parts into memory.
+//! Reads the kernel file from the stick minos was started from, and puts its parts ("ELF segments")
+//! into memory. The firmware itself knows how to read the stick's file system, FAT32.
 
 use core::ptr::null_mut;
 
@@ -13,8 +14,8 @@ use uefi_raw::protocol::loaded_image::LoadedImageProtocol;
 
 use crate::firmware::Firmware;
 
-/// The kernel file's name in the first folder, one 16-bit number per character and a zero at the
-/// end, as the firmware wants it.
+/// The kernel file's name in the first folder ("root directory"), one 16-bit number per character
+/// ("UTF-16") and a zero at the end, as the firmware wants it.
 const KERNEL_FILE_NAME: [u16; 11] = {
     let name = b"KERNEL.ELF";
     let mut wide = [0; 11];
@@ -101,7 +102,8 @@ fn length_of(file: *mut FileProtocolV1) -> Option<usize> {
         .then_some(length as usize)
 }
 
-/// Puts one part of the kernel into memory of its own, and gives the real address of that.
+/// Puts one part of the kernel into memory of its own, and gives the real ("physical") address of
+/// that. What the file does not fill is set to zero; that is the part linkers call `.bss`.
 pub fn load(firmware: &Firmware, segment: &Segment) -> Result<u64, CannotStart> {
     let page_count = segment.memory_size.div_ceil(PAGE_SIZE) as usize;
     let address = firmware.take_pages(page_count)?;

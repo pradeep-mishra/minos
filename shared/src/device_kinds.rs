@@ -1,5 +1,5 @@
-//! What a device on the PCI bus is, in plain words. Every device gives two numbers for its kind: a
-//! class, such as 0x02 for network, and a subclass within it.
+//! What a device on the PCI bus is, in plain words. Every device gives two numbers for its kind
+//! (its "class code"): a class, such as 0x02 for network, and a subclass within it.
 
 use core::fmt::{self, Display, Formatter};
 

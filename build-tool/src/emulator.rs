@@ -10,7 +10,8 @@ use crate::Edition;
 /// The emulator's program, as Homebrew installs it.
 const EMULATOR: &str = "qemu-system-x86_64";
 
-/// The UEFI firmware that comes with the emulator, seen from the folder its program is in.
+/// The UEFI firmware that comes with the emulator, seen from the folder its program is in. It is
+/// the open one called "EDK II"; its build for emulators is also known as "OVMF".
 const FIRMWARE_FILE: &str = "../share/qemu/edk2-x86_64-code.fd";
 
 /// The settings that make the emulated PC, except its two files: the firmware and the image.
@@ -33,7 +34,7 @@ const SETTINGS: &[&str] = &[
     // The PC's clock shows the Mac's local time.
     "-rtc",
     "base=localtime",
-    // A USB 3 controller with the stick in it, named as the first thing to start from.
+    // A USB 3 controller ("xHCI") with the stick in it, named as the first thing to start from.
     "-device",
     "qemu-xhci",
     "-device",

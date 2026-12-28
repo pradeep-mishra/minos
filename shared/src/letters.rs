@@ -1,4 +1,5 @@
-//! The shapes of the letters: the Spleen font, built into the program at its own four sizes.
+//! The shapes of the letters ("glyphs"): the Spleen font, built into the program at its own four
+//! sizes. A font kept as pixels, like this one, is a "bitmap font".
 
 mod spleen_12x24;
 mod spleen_16x32;

@@ -1,5 +1,5 @@
-//! Rust's failure hook: Rust calls it when minos's own code finds something wrong, such as a number
-//! that grew too big or a place outside a list.
+//! Rust's failure hook ("panic handler"): Rust calls it when minos's own code finds something
+//! wrong, such as a number that grew too big or a place outside a list.
 
 use core::panic::PanicInfo;
 

@@ -1,5 +1,5 @@
-//! What the screen says when minos itself fails. The kernel finds the cause; the words and the
-//! drawing are here, so that they can also be checked on the Mac.
+//! What the screen says when minos itself fails (a "kernel panic"). The kernel finds the cause; the
+//! words and the drawing are here, so that they can also be checked on the Mac.
 
 use core::fmt::{self, Display, Formatter};
 

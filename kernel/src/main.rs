@@ -32,7 +32,8 @@ use crate::system::System;
 /// Fails to build if [`start_kernel`] is not what the bootloader expects to call.
 const _: KernelEntry = start_kernel;
 
-/// The kernel's first function, called by the bootloader with its own stack already in use.
+/// The kernel's first function ("entry point"), called by the bootloader with its own stack already
+/// in use.
 // SAFETY: no other function in the kernel has this name.
 #[unsafe(no_mangle)]
 extern "sysv64" fn start_kernel(handover: &'static Handover) -> ! {

@@ -1,16 +1,16 @@
-//! The picture memory: the part of memory the screen shows, one 32-bit number per pixel. This is
-//! the only file that writes to it.
+//! The picture memory ("framebuffer"): the part of memory the screen shows, one 32-bit number per
+//! pixel. This is the only file that writes to it.
 
 use crate::letters::Letter;
 use crate::look::Colour;
 
-/// The order in which the screen wants a pixel's colours in memory.
+/// The order in which the screen wants a pixel's colours in memory ("pixel format").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum ColourOrder {
-    /// Red in the first byte, then green, then blue.
+    /// Red in the first byte, then green, then blue: "RGB".
     RedFirst,
-    /// Blue in the first byte, then green, then red. The usual order on PCs.
+    /// Blue in the first byte, then green, then red: "BGR". The usual order on PCs.
     BlueFirst,
 }
 
@@ -27,7 +27,8 @@ pub struct Picture {
     width: u32,
     /// Pixels from top to bottom.
     height: u32,
-    /// Pixels in memory from the start of one row to the next; some screens leave a gap.
+    /// Pixels in memory from the start of one row to the next ("stride" or "pitch"); some screens
+    /// leave a gap.
     pixels_per_row: u32,
     /// The order of the colours inside a pixel.
     colour_order: ColourOrder,
@@ -96,7 +97,8 @@ impl Picture {
 
     /// A colour as the number this screen wants for one pixel.
     fn pixel(&self, Colour { red, green, blue }: Colour) -> u32 {
-        // The first byte is the lowest part of the number: PCs keep numbers lowest byte first.
+        // The first byte is the lowest part of the number: PCs keep numbers lowest byte first
+        // ("little-endian").
         u32::from_le_bytes(match self.colour_order {
             ColourOrder::RedFirst => [red, green, blue, 0],
             ColourOrder::BlueFirst => [blue, green, red, 0],

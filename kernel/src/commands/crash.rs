@@ -1,4 +1,4 @@
-//! The `crash` command: breaks minos on purpose, to show what a crash looks like.
+//! The `crash` command: breaks minos on purpose, to show what a crash ("kernel panic") looks like.
 //!
 //! Only the crash-test copy of minos has it.
 

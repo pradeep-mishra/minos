@@ -1,5 +1,6 @@
 //! The processor's fault handlers: what the processor calls when an instruction cannot go on, such
-//! as one that uses memory it must not touch.
+//! as one that uses memory it must not touch (a "page fault"). The processor's manuals call all of
+//! these "exceptions".
 
 use shared::handover::Handover;
 use x86_64::VirtAddr;

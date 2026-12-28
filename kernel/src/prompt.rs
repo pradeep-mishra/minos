@@ -1,4 +1,5 @@
-//! The prompt: shows the opening screen, then reads a line, runs its command, and starts again.
+//! The prompt: shows the opening screen, then reads a line, runs its command, and starts again. On
+//! other systems this part is called the "shell".
 
 use shared::key_decoding::{Key, KeyDecoder};
 use shared::line_editing::TypedLine;

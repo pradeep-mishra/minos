@@ -1,5 +1,5 @@
-//! Makes sense of the firmware's memory list: what is memory, who still needs it, and what the
-//! kernel gets to hear about it.
+//! Makes sense of the firmware's memory list ("UEFI memory map"): what is memory, who still needs
+//! it, and what the kernel gets to hear about it.
 
 use shared::handover::{MOST_MEMORY_AREAS, MemoryArea, PAGE_SIZE};
 use uefi_raw::table::boot::{MemoryAttribute, MemoryDescriptor, MemoryType};
@@ -32,8 +32,8 @@ fn is_free(entry: &MemoryDescriptor) -> bool {
     )
 }
 
-/// How an entry stays reachable at its real address once the kernel runs, if it does: all memory,
-/// and every device area the firmware asks to keep for its restart call.
+/// How an entry stays reachable at its real address once the kernel runs ("identity mapping"), if
+/// it does: all memory, and every device area the firmware asks to keep for its restart call.
 pub fn access_at_real_address(entry: &MemoryDescriptor) -> Option<Access> {
     match entry.ty {
         // The bootloader's own code still runs while the layout is switched.
@@ -47,7 +47,7 @@ pub fn access_at_real_address(entry: &MemoryDescriptor) -> Option<Access> {
 /// Fills in the kernel's list of memory areas, and gives their number.
 ///
 /// The page at address zero is never free, because it is left out of the memory layout: a program
-/// that uses address zero has nearly always made a mistake.
+/// that uses address zero (a "null pointer") has nearly always made a mistake.
 pub fn fill_areas(map: &MemoryMap, areas: &mut [MemoryArea; MOST_MEMORY_AREAS]) -> usize {
     let mut count: usize = 0;
     let mut add = |area: MemoryArea| {

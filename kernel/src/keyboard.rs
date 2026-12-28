@@ -2,7 +2,8 @@
 //! the main loop takes them out one by one.
 //!
 //! The keyboard hangs on a small controller, which is spoken to through two ports. It holds what
-//! the keyboard has sent until someone reads it.
+//! the keyboard has sent until someone reads it. Look for it as the "8042" or "i8042", after the
+//! chip that once did this. Looking again and again, as minos does, is called "polling".
 
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
@@ -11,7 +12,8 @@ use x86_64::instructions::port::Port;
 
 /// The port for what is sent to and comes from the keyboard.
 const DATA_PORT: u16 = 0x60;
-/// The port that tells the controller's state when read, and gives it orders when written.
+/// The port that tells the controller's state ("status register") when read, and gives it orders
+/// ("commands") when written.
 const CONTROL_PORT: u16 = 0x64;
 
 /// State: there is something to read.
@@ -52,7 +54,7 @@ fn write(port: u16, value: u8) -> bool {
 ///
 /// Must be called before the timer starts, since both read from the controller.
 pub fn prepare() {
-    /// Order: tell your settings.
+    /// Order: tell your settings ("configuration byte").
     const READ_SETTINGS: u8 = 0x20;
     /// Order: take new settings.
     const WRITE_SETTINGS: u8 = 0x60;
@@ -64,9 +66,9 @@ pub fn prepare() {
     const KEYBOARD_OFF: u8 = 1 << 4;
     /// Settings: do not listen to the mouse.
     const MOUSE_OFF: u8 = 1 << 5;
-    /// Settings: turn every keyboard's codes into the classic PC numbering.
+    /// Settings: turn every keyboard's codes into the classic PC numbering ("translation").
     const CLASSIC_CODES: u8 = 1 << 6;
-    /// To the keyboard itself: tell me about every key.
+    /// To the keyboard itself: tell me about every key ("enable scanning").
     const REPORT_KEYS: u8 = 0xf4;
 
     if state() == NOTHING_THERE {
@@ -102,7 +104,7 @@ const QUEUE_LENGTH: usize = 256;
 /// Codes that wait for the main loop. The timer only adds at one end and the main loop only takes
 /// from the other, so neither ever has to wait for the other.
 struct Queue {
-    /// The codes, in a ring: after the last place comes the first again.
+    /// The codes, in a ring ("ring buffer"): after the last place comes the first again.
     codes: [AtomicU8; QUEUE_LENGTH],
     /// How many codes were ever added. Only the timer changes it.
     added: AtomicUsize,
@@ -142,7 +144,7 @@ impl Queue {
 
 /// Moves everything the keyboard has sent into the queue. Only the timer calls this.
 pub fn collect_codes() {
-    /// The keyboard's own "understood" to an order, which is no key.
+    /// The keyboard's own "understood" to an order ("ACK"), which is no key.
     const UNDERSTOOD: u8 = 0xfa;
     /// More than the controller ever holds, so that a broken one cannot keep us here.
     const MOST_AT_ONCE: usize = 32;

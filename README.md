@@ -46,7 +46,8 @@ cargo run start
 ```
 
 A window opens with a PC in it, and in a few seconds minos shows its prompt. Click into the window to
-type. To close it, type `shutdown`.
+type. If the window then keeps your mouse pointer, press Control, Option and G together to free it.
+To close the window, type `shutdown`.
 
 Words after `start` go to the emulator. For example, `cargo run start -m 4G` starts a PC with 4 GB of
 memory.
@@ -82,14 +83,15 @@ the PC's own.
 
    Look for the size of your stick. Its name is `/dev/disk` and a number, such as `/dev/disk4`. If
    you are not certain which one it is, stop here: the next step erases whatever disk you name.
-2. Write the image to it. Put your number in place of `N`, both times, and mind the `r` in `rdisk`:
+2. Write the image to it. Put your number in place of `N` each time, and mind the `r` in `rdisk`:
 
    ```
    diskutil unmountDisk /dev/diskN
    sudo dd if=image/minos.img of=/dev/rdiskN bs=4m
    ```
 
-   The Mac may then say that it cannot read the disk. That is expected; choose Eject.
+   The Mac may then say that it cannot read the disk. That is expected; choose Eject. If it says
+   nothing, eject the stick yourself before you pull it out: `diskutil eject /dev/diskN`.
 3. **On a Windows laptop, first have your BitLocker recovery key ready.** Windows may ask for it
    after the next step. You find it at [aka.ms/myrecoverykey](https://aka.ms/myrecoverykey).
 4. Turn **Secure Boot** off in the laptop's firmware settings, since minos is not signed. You reach
