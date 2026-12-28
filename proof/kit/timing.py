@@ -7,10 +7,10 @@ shown and nothing is measured. Work that is not saved can be timed as a trial, w
 
 import json
 import re
-import subprocess
 import time
 
 from kit.checks import Failure, NotMeasured
+from kit.command import run_command
 from kit.project import version_name
 
 FREE_WANTED = 20
@@ -23,12 +23,9 @@ WAIT_LIMIT = 600
 
 def free_processor():
     """Measures how many percent of the Mac's processor are free now."""
-    answer = subprocess.run(
-        ["top", "-l", "2", "-n", "0", "-s", str(LOOK_SECONDS)],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    answer = run_command(["top", "-l", "2", "-n", "0", "-s", str(LOOK_SECONDS)], limit=WAIT_LIMIT)
+    if answer.returncode != 0:
+        raise Failure(f"The Mac does not say how busy it is.\n{answer.stdout}")
     # The first of the two numbers is about all the time since the Mac started.
     return float(re.findall(r"([\d.]+)% idle", answer.stdout)[-1])
 

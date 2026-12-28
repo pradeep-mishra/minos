@@ -68,8 +68,9 @@ def time_prompt(pc, evidence, bootloader, number):
     """
     # The emulator's log uses the clock of the day; this is the start on that clock.
     started = time.time() - (time.monotonic() - pc.started)
-    deadline = started + START_LIMIT
-    while not reads_of(bootloader, pc.printed) and time.time() < deadline:
+    # A limit must not depend on that clock, which can be set back.
+    deadline = pc.started + START_LIMIT
+    while not reads_of(bootloader, pc.printed) and time.monotonic() < deadline:
         time.sleep(0.005)
     prompt_seen, picture = first_prompt(pc, deadline)
     if picture is None:
@@ -97,8 +98,8 @@ def reads_of(sectors, log):
 
 
 def first_prompt(pc, deadline):
-    """Takes pictures until one shows the prompt. Gives the time of the first that does, and that
-    picture.
+    """Takes pictures until one shows the prompt, or the deadline has passed. Gives the time of the
+    first that does, and that picture.
 
     Reading a picture takes far longer than taking one. The prompt's number is the only thing on the
     opening screen in its colour, so pictures without that colour are passed over. The first with it
@@ -106,7 +107,7 @@ def first_prompt(pc, deadline):
     """
     mark = COLOURS[GROUND][MARK]
     taken = []
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         picture = pc.picture()
         if taken or mark in picture.pixels:
             taken.append((time.time(), picture))

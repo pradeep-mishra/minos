@@ -7,12 +7,12 @@ kit inside a copy of the project tests that copy and nothing else.
 import os
 import shlex
 import shutil
-import subprocess
 import tempfile
 import threading
 from pathlib import Path
 
 from kit.checks import Failure
+from kit.command import run_command
 from kit.emulator import Emulator
 from kit.evidence import Evidence
 
@@ -26,9 +26,9 @@ START = "## Start it"
 
 def git(*words):
     """Asks git about the project, and gives the lines of its answer."""
-    result = subprocess.run(
-        ["git", "-C", str(PROJECT), *words], capture_output=True, text=True, check=True
-    )
+    result = run_command(["git", "-C", str(PROJECT), *words], errors=None)
+    if result.returncode != 0:
+        raise Failure(f"git {' '.join(words)} failed.")
     return result.stdout.splitlines()
 
 
@@ -76,14 +76,7 @@ class Run:
     def command(self, words, folder=None):
         """Runs a command in the fresh copy, or in another folder of this run, and gives its result
         with all it printed."""
-        return subprocess.run(
-            words,
-            cwd=folder or self.project,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
+        return run_command(words, folder or self.project)
 
     def image(self):
         """The image, built once in the fresh copy by the README's build command."""
@@ -100,7 +93,9 @@ class Run:
         """A copy of the image that belongs to one check alone, so checks side by side cannot
         disturb each other. `cp -c` makes one that takes no room until it is changed."""
         copy = self.new_folder() / "minos.img"
-        subprocess.run(["cp", "-c", str(self.image()), str(copy)], check=True)
+        result = self.command(["cp", "-c", str(self.image()), str(copy)])
+        if result.returncode != 0:
+            raise Failure(f"The image could not be copied.\n{result.stdout}")
         return copy
 
     def new_folder(self):

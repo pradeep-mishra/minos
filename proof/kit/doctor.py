@@ -1,9 +1,8 @@
 """Looks at the kit itself: whether its tools answer, and whether it can start minos, type at it and
 read what it says."""
 
-import subprocess
-
 from kit.checks import Failure
+from kit.command import run_command
 from kit.emulator import START_LIMIT
 from kit.evidence import Evidence
 from kit.font import CHECKSUMS
@@ -18,9 +17,12 @@ def examine(checks):
     """Looks at one thing after another and prints each. Gives 0 if all is well."""
     for tool in TOOLS:
         try:
-            answer = subprocess.run([tool, "--version"], capture_output=True, text=True, check=True)
-        except (OSError, subprocess.CalledProcessError) as problem:
+            answer = run_command([tool, "--version"])
+        except (OSError, Failure) as problem:
             print(f"{tool} does not answer: {problem}")
+            return 1
+        if answer.returncode != 0:
+            print(f"{tool} does not answer: {answer.stdout}")
             return 1
         print(answer.stdout.splitlines()[0])
     # `verify.py` compares them before it does anything else.

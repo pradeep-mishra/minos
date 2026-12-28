@@ -7,12 +7,14 @@ each answer, over a socket that is a file in the run's folder.
 
 import json
 import os
+import select
 import socket
 import subprocess
 import threading
 import time
 
 from kit.checks import Failure
+from kit.command import END_LIMIT
 from kit.picture import Picture
 from kit.screen import FULL_CURSOR, HOLLOW_CURSOR, Unreadable, differences, read
 
@@ -21,6 +23,13 @@ START_LIMIT = 30
 check's matter."""
 ANSWER_LIMIT = 5
 """Seconds an answer may take."""
+REPLY_LIMIT = 30
+"""Seconds the emulator itself may take to reply to a request, the picture it asks for included."""
+LOOK_AGAIN = 0.05
+"""Seconds after which to look for something new from the emulator, told of it or not. On rare
+occasions the Mac forgets to tell."""
+PIPE_PIECE = 1 << 20
+"""The most bytes to take from a pipe or a socket at once."""
 KEY_PAUSE = 0.02
 """Seconds between two key codes. The emulated keyboard holds only 16, so a faster driver would lose
 some; no person types this fast."""
@@ -53,6 +62,10 @@ def key_for(character):
     """The emulator's name of the key that types a character, and whether Shift is needed."""
     plain = WITH_SHIFT.get(character, character)
     return OTHER_KEYS.get(plain, plain), character in WITH_SHIFT
+
+
+class NoReply(Failure):
+    """The emulator itself no longer replies. Asking it anything else is no use."""
 
 
 class Emulator:
@@ -96,28 +109,45 @@ class Emulator:
         return self
 
     def __exit__(self, problem_type, problem, trace):
-        if problem_type is not None and self.process.poll() is None:
-            try:
+        try:
+            replies = problem_type is not None and not issubclass(problem_type, NoReply)
+            if replies and self.process.poll() is None:
                 self.save_look("at-the-failure")
-            except (OSError, ValueError):
-                pass  # The failure itself matters more than its picture.
-        self.stop()
+        except (OSError, ValueError, Failure):
+            pass  # The failure itself matters more than its picture.
+        finally:
+            try:
+                self.stop()
+            except Failure as not_stopped:
+                self.evidence.note("not stopped", not_stopped)
+                if problem_type is None:
+                    raise
 
     def keep_printed(self):
         """Keeps every line the build tool and the emulator print, until they end."""
         for line in self.process.stdout:
             self.printed.append(line)
 
+    def all_printed(self):
+        """All that was printed, once the emulator has ended or is about to."""
+        self.listener.join(END_LIMIT)
+        return "".join(self.printed)
+
     def stop(self):
         """Ends the emulator, if it has not ended by itself."""
         if self.process.poll() is None:
             self.process.kill()
-        self.evidence.note("exit code", self.process.wait())
-        self.listener.join()
-        self.process.stdout.close()
         if self.channel is not None:
-            self.lines.close()
             self.channel.close()
+        try:
+            self.evidence.note("exit code", self.process.wait(END_LIMIT))
+        except subprocess.TimeoutExpired:
+            number = self.process.pid
+            raise Failure(f"The emulator, process {number}, could not be stopped.") from None
+        self.listener.join(END_LIMIT)
+        if self.listener.is_alive():
+            raise Failure("The emulator has ended, but something keeps its output open.")
+        self.process.stdout.close()
 
     # The control channel.
 
@@ -125,37 +155,75 @@ class Emulator:
         """Waits until the emulator listens, and greets it."""
         while self.channel is None:
             if self.process.poll() is not None:
-                self.listener.join()
-                raise Failure("The emulator did not start.\n" + "".join(self.printed))
+                raise Failure("The emulator did not start.\n" + self.all_printed())
             if time.monotonic() - self.started > START_LIMIT:
                 raise Failure("The emulator did not answer in time.\n" + "".join(self.printed))
             channel = socket.socket(socket.AF_UNIX)
+            channel.settimeout(REPLY_LIMIT)
             try:
                 channel.connect(channel_file)
                 self.channel = channel
             except OSError:
                 channel.close()
                 time.sleep(0.01)
-        self.channel.settimeout(START_LIMIT)
-        self.lines = self.channel.makefile("r")
-        self.lines.readline()
+        self.received = b""
+        deadline = time.monotonic() + REPLY_LIMIT
+        while self.next_message() is None:  # Its greeting.
+            self.wait_for_news(deadline, "The emulator did not greet", self.channel)
         self.ask("qmp_capabilities")
 
     def ask(self, request, **arguments):
         """Sends a request and gives the answer. Events that come before it are kept."""
-        message = json.dumps({"execute": request, "arguments": arguments})
-        self.channel.sendall(message.encode() + b"\n")
+        deadline = time.monotonic() + REPLY_LIMIT
+        self.send(request, arguments)
         while True:
-            line = self.lines.readline()
-            if not line:
-                raise ConnectionError("The emulator has ended.")
-            answer = json.loads(line)
-            if "event" in answer:
-                self.events.append(answer["event"])
-            elif "error" in answer:
-                raise ValueError(f"{request}: {answer['error']['desc']}")
-            else:
+            answer = self.answer_to(request)
+            if answer is not None:
                 return answer["return"]
+            self.wait_for_news(deadline, f"The emulator gave no answer to {request}", self.channel)
+
+    def send(self, request, arguments):
+        """Sends a request."""
+        message = json.dumps({"execute": request, "arguments": arguments})
+        try:
+            self.channel.settimeout(REPLY_LIMIT)
+            self.channel.sendall(message.encode() + b"\n")
+        except socket.timeout:
+            raise NoReply(f"The emulator took no request in {REPLY_LIMIT} seconds.") from None
+
+    def answer_to(self, request):
+        """The answer to the request sent last, or none if it is not there yet. Never waits."""
+        while True:
+            message = self.next_message()
+            if message is None:
+                return None
+            if "event" in message:
+                self.events.append(message["event"])
+            elif "error" in message:
+                raise ValueError(f"{request}: {message['error']['desc']}")
+            else:
+                return message
+
+    def next_message(self):
+        """The next whole message from the emulator, or none if there is none yet. Never waits."""
+        self.channel.setblocking(False)
+        while b"\n" not in self.received:
+            try:
+                piece = self.channel.recv(PIPE_PIECE)
+            except BlockingIOError:
+                return None
+            if not piece:
+                raise ConnectionError("The emulator has ended.")
+            self.received += piece
+        line, _, self.received = self.received.partition(b"\n")
+        return json.loads(line)
+
+    def wait_for_news(self, deadline, problem, *sources):
+        """Sleeps until one of the sources has something new, but only for a moment: whoever calls
+        this looks for himself afterwards, told or not. Fails once the deadline has passed."""
+        if time.monotonic() > deadline:
+            raise NoReply(f"{problem} in {REPLY_LIMIT} seconds.")
+        select.select(sources, [], [], LOOK_AGAIN)
 
     # The keyboard.
 
@@ -200,27 +268,37 @@ class Emulator:
     # The screen.
 
     def picture(self):
-        """Takes a picture of the screen."""
-        contents = []
+        """Takes a picture of the screen.
 
-        def take_from_pipe():
-            """Reads until the emulator has written the whole picture."""
-            with open(self.picture_pipe, "rb") as pipe:
-                contents.append(pipe.read())
-
-        reader = threading.Thread(target=take_from_pipe, daemon=True)
-        reader.start()
+        The emulator writes it into the pipe and answers when it is done. Both are listened to at
+        once, since it cannot finish writing before somebody reads."""
+        deadline = time.monotonic() + REPLY_LIMIT
+        pieces = []
+        pipe = os.open(self.picture_pipe, os.O_RDONLY | os.O_NONBLOCK)
+        # While we could write to it ourselves, the pipe does not count as ended. So it does not
+        # seem to end before the emulator has opened it.
+        held_open = os.open(self.picture_pipe, os.O_WRONLY | os.O_NONBLOCK)
         try:
-            self.ask("screendump", filename=self.picture_pipe)
-        except (ValueError, OSError):
-            # The emulator never opened the pipe, so the reader still waits for somebody to.
-            try:
-                os.close(os.open(self.picture_pipe, os.O_WRONLY | os.O_NONBLOCK))
-            except OSError:
-                pass
-            raise
-        reader.join()
-        return Picture.from_ppm(contents[0])
+            self.send("screendump", {"filename": self.picture_pipe})
+            while True:
+                try:
+                    piece = os.read(pipe, PIPE_PIECE)
+                except BlockingIOError:
+                    piece = None  # Nothing there now, but the emulator may still write.
+                if piece:
+                    pieces.append(piece)
+                elif piece is not None:
+                    return Picture.from_ppm(b"".join(pieces))  # Nobody can write any more.
+                elif held_open is not None and self.answer_to("screendump") is not None:
+                    os.close(held_open)
+                    held_open = None
+                else:
+                    sources = [pipe] if held_open is None else [pipe, self.channel]
+                    self.wait_for_news(deadline, "The picture of the screen did not end", *sources)
+        finally:
+            os.close(pipe)
+            if held_open is not None:
+                os.close(held_open)
 
     def save_look(self, name):
         """Keeps the picture of this moment, and the text read from it, as evidence."""
@@ -255,8 +333,7 @@ class Emulator:
                 # Perhaps minos was still drawing. If it stays like that, the time runs out.
                 seen = str(problem)
             except ConnectionError:
-                self.listener.join()
-                printed = "".join(self.printed)
+                printed = self.all_printed()
                 raise Failure(f"The emulator ended while waiting for {what}.\n{printed}") from None
             now = time.monotonic()
             if seen is None or seen != last_seen:
@@ -288,6 +365,8 @@ class Emulator:
 
         try:
             self.wait_for(name, is_there, limit)
+        except NoReply:
+            raise
         except Failure:
             if not last_seen:
                 raise

@@ -6,7 +6,10 @@ with `python3 proof/verify.py --window` only, once, and only after the person ha
 window.
 """
 
+import os
 import re
+import select
+import time
 
 from checks.startup import LIMIT, LOG_WORDS, table, time_prompt
 from kit.checks import Check, Failure, NotMeasured, Stage
@@ -18,6 +21,8 @@ WORDS = "the person's own words"
 """What the result calls them, so that nobody takes them for something the kit saw."""
 PERSON_LIMIT = 180
 """Seconds the person has for each of the two steps."""
+WORDS_LIMIT = 600
+"""Seconds to wait for the person's own words afterwards."""
 
 STEPS = [
     (
@@ -48,7 +53,11 @@ def window_run(run, evidence):
         with run.start(evidence, *LOG_WORDS, window=True) as pc:
             result = time_prompt(pc, evidence, bootloader, number)
             result["problem"] = "" if result["start"] is None else problem_at_the_keys(pc)
-        result[WORDS] = ask_what_was_seen()
+        try:
+            result[WORDS] = ask_what_was_seen()
+        except Failure as problem:
+            result[WORDS] = "None: the time for them ran out."
+            result["problem"] = result["problem"] or str(problem)
         return result
 
     def judge_run(results, free):
@@ -88,10 +97,20 @@ def problem_at_the_keys(pc):
 
 def ask_what_was_seen():
     """The person's own words on what they saw. Whoever runs this may type them in for them."""
-    try:
-        return input("\nWhat did you see, in your own words? ").strip() or "None given."
-    except EOFError:
+    print("\nWhat did you see, in your own words? ", end="", flush=True)
+    keyboard = 0
+    deadline = time.monotonic() + WORDS_LIMIT
+    typed = b""
+    while b"\n" not in typed:
+        if not select.select([keyboard], [], [], max(0, deadline - time.monotonic()))[0]:
+            raise Failure(f"The person's own words did not come in {WORDS_LIMIT} seconds.")
+        piece = os.read(keyboard, 4096)
+        if not piece:
+            break
+        typed += piece
+    if not typed:
         return "Not asked here: nobody could type an answer."
+    return typed.decode(errors="replace").strip() or "None given."
 
 
 WINDOW_RUN = Check(
