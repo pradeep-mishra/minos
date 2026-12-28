@@ -1,0 +1,6 @@
+# Build output: the compiled programs, and the USB images made from them.
+/target/
+/image/
+# Python's own leftovers from running the proof kit.
+__pycache__/
+.DS_Store

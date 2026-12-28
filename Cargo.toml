@@ -1,0 +1,46 @@
+# minos, a small operating system for learning: the list of its programs and how they are built.
+#
+#   bootloader   the UEFI program the PC's firmware starts; it loads the kernel
+#   kernel       minos itself
+#   shared       what both need, and all logic that touches no hardware
+#   build-tool   runs on the Mac: builds the image and starts the emulator
+#   proof/...    the shared library's tests, which run on the Mac
+
+[workspace]
+resolver = "3"
+members = ["bootloader", "kernel", "shared", "build-tool", "proof/shared-library-tests"]
+# So that `cargo run build` means the build tool, the only program that runs on the Mac.
+default-members = ["build-tool"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+shared = { path = "shared" }
+# Only the definitions of the firmware's calls, no code around them.
+uefi-raw = "=0.18.0"
+# Processor tables, registers and port instructions. Its default features need nightly Rust.
+x86_64 = { version = "=0.15.5", default-features = false, features = ["instructions"] }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+
+# minos is made to be read by someone learning, so every item and every unsafe block is explained.
+[workspace.lints.clippy]
+missing_docs_in_private_items = "warn"
+undocumented_unsafe_blocks = "warn"
+
+# The bootloader and the kernel are always built this way: fast, but a number that grows too big
+# still stops minos with a message instead of silently becoming wrong.
+[profile.release]
+overflow-checks = true
+panic = "abort"
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev]
+panic = "abort"

@@ -1,0 +1,10 @@
+[package]
+name = "shared"
+description = "What the bootloader and the kernel both need, and all logic that touches no hardware"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

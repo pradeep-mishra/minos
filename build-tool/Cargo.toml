@@ -1,0 +1,10 @@
+[package]
+name = "build-tool"
+description = "Builds the minos USB image and starts it in the emulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
