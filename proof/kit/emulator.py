@@ -62,7 +62,6 @@ class Emulator:
         """Starts it with the given command, as a person in the project's folder would. `folder`
         is a new one for its control files."""
         self.evidence = evidence
-        self.looks = 0
         self.events = []
         self.channel = None
         channel_file = os.path.join(folder, "q")
@@ -189,6 +188,18 @@ class Emulator:
             if needs_shift:
                 self.send_key("shift", False)
 
+    def run(self, words):
+        """Types a line and presses Enter."""
+        self.type(words)
+        self.press("ret")
+
+    def run_last(self, words):
+        """Types a line and holds Enter down. For a command that ends the session: the emulator may
+        be gone before the key could come up again."""
+        self.type(words)
+        self.evidence.note("keys", "ret, held")
+        self.send_key("ret", True)
+
     # The screen.
 
     def picture(self):
@@ -217,8 +228,8 @@ class Emulator:
     def save_look(self, name):
         """Keeps the picture of this moment, and the text read from it, as evidence."""
         picture = self.picture()
-        self.looks += 1
-        name = f"{self.looks:02}-{name}"
+        self.evidence.looks += 1
+        name = f"{self.evidence.looks:02}-{name}"
         self.evidence.save(f"{name}.png", picture.to_png())
         try:
             screen = read(picture)
@@ -228,10 +239,14 @@ class Emulator:
         self.evidence.save(f"{name}.txt", words.encode() + b"\n")
 
     def wait_for(self, what, is_there, limit=ANSWER_LIMIT):
-        """Looks at the screen until `is_there` says yes to it, and gives that screen."""
-        deadline = time.monotonic() + limit
+        """Looks at the screen until `is_there` says yes to it, and gives that screen.
+
+        Gives up after `limit` seconds, or sooner if minos has drawn something else and changed
+        nothing for as long as an answer may take: then waiting longer is no use."""
+        started = last_change = time.monotonic()
+        last_seen = None
         while True:
-            seen = "Nothing drawn by minos."
+            seen = None
             try:
                 screen = read(self.picture())
                 if screen is not None:
@@ -245,8 +260,12 @@ class Emulator:
                 self.listener.join()
                 printed = "".join(self.printed)
                 raise Failure(f"The emulator ended while waiting for {what}.\n{printed}") from None
-            if time.monotonic() > deadline:
-                raise Failure(f"Waited {limit} seconds for {what}. On the screen then:\n{seen}")
+            now = time.monotonic()
+            if seen is None or seen != last_seen:
+                last_seen, last_change = seen, now
+            if now > started + limit or now > last_change + ANSWER_LIMIT:
+                waited = f"Waited {now - started:.0f} seconds for {what}."
+                raise Failure(f"{waited} On the screen then:\n{seen or 'Nothing drawn by minos.'}")
             time.sleep(LOOK_PAUSE)
 
     def wait_for_prompt(self, number, limit=ANSWER_LIMIT):
@@ -277,6 +296,16 @@ class Emulator:
             different = differences(rows, last_seen[0])
             raise Failure(f"The screen is not as expected: {name}.\n{different}") from None
         self.save_look(name)
+
+    def wait_for_printed(self, words, limit):
+        """Waits until the emulator has printed these words, and gives all it printed."""
+        deadline = time.monotonic() + limit
+        while words not in "".join(self.printed):
+            if self.process.poll() is not None or time.monotonic() > deadline:
+                printed = "".join(self.printed)
+                raise Failure(f'"{words}" was never printed. This was:\n{printed}')
+            time.sleep(LOOK_PAUSE)
+        return "".join(self.printed)
 
     def wait_for_end(self, limit):
         """Waits until the emulator ends by itself, and gives its exit code."""
