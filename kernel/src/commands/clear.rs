@@ -13,6 +13,6 @@ pub const COMMAND: Command = Command {
 };
 
 /// Empties the screen.
-fn run(_system: &mut System, _words: &str) {
-    todo!("part B")
+fn run(system: &mut System, _words: &str) {
+    system.screen.clear();
 }
