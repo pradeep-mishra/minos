@@ -111,6 +111,8 @@ fn silence_old_interrupts() {
 /// An interrupt can come between any two instructions, so every register must be left as it was.
 /// Rust functions save half of them; this saves the other half around the call. The kernel is
 /// built without the registers for fractions, so those need no saving.
+// SAFETY: the instructions below are the whole function. They leave every register and the stack as
+// they found them, and end with the return that belongs to an interrupt.
 #[unsafe(naked)]
 extern "sysv64" fn handle_interrupt() {
     naked_asm!(

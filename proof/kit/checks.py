@@ -63,6 +63,7 @@ def check(name, scenario, covers, stage=Stage.EMULATED, reached_by=PROGRAMS + ("
     """Marks a function as a check and puts it on the list."""
 
     def add_to_list(run):
+        """Puts it on the list and leaves the function as it is."""
         own_file = f"proof/{run.__module__.replace('.', '/')}.py"
         ALL_CHECKS.append(
             Check(name, scenario, covers, stage, tuple(reached_by) + (own_file,), run)
