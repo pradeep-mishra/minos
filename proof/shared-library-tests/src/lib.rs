@@ -110,6 +110,19 @@ impl TestScreen {
         Colour { red, green, blue }
     }
 
+    /// Saves what the screen shows as a picture file in the PPM format: a short heading, then red,
+    /// green and blue of every pixel. For messages the emulated PC cannot bring about.
+    pub fn save_picture(&self, file: &str) {
+        let mut contents = format!("P6 {} {} 255\n", self.width, self.height).into_bytes();
+        for row in 0..self.height {
+            for column in 0..self.width {
+                let colour = self.pixel(column, row);
+                contents.extend([colour.red, colour.green, colour.blue]);
+            }
+        }
+        fs::write(file, contents).expect("the picture can be written");
+    }
+
     /// Reads the whole screen, cell by cell, and stops the test at anything that should not be
     /// there: an unknown shape, a pixel outside every cell, a change outside the picture.
     pub fn read(&self) -> Reading {

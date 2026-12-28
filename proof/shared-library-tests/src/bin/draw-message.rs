@@ -5,7 +5,7 @@
 //! cargo run -p shared-library-tests --bin draw-message too-little-memory picture.ppm
 //! ```
 
-use std::{env, fs};
+use std::env;
 
 use shared::cannot_start::CannotStart;
 use shared_library_tests::TestScreen;
@@ -20,17 +20,7 @@ fn main() {
         "firmware-refuses" => CannotStart::FirmwareRefused,
         other => panic!("{other} is no message this program draws"),
     };
-    let (width, height) = (1280, 800);
-    let screen = TestScreen::new(width, height);
+    let screen = TestScreen::new(1280, 800);
     problem.show(screen.picture());
-
-    // The PPM format: a short heading, then red, green and blue of every pixel.
-    let mut contents = format!("P6 {width} {height} 255\n").into_bytes();
-    for row in 0..height {
-        for column in 0..width {
-            let colour = screen.pixel(column, row);
-            contents.extend([colour.red, colour.green, colour.blue]);
-        }
-    }
-    fs::write(file, contents).expect("the picture can be written");
+    screen.save_picture(file);
 }
