@@ -1,4 +1,5 @@
-//! The commands typed since startup, each with its number. Keeps the latest 100.
+//! The commands typed since startup, each with its number. Keeps the latest 100, and brings them
+//! back one by one for the up and down arrows.
 
 use crate::line_editing::TypedLine;
 
@@ -38,9 +39,58 @@ impl History {
 
     /// The lines kept, each with its number, oldest first.
     pub fn lines(&self) -> impl Iterator<Item = (u64, &str)> {
-        let oldest_number = self.next_number().saturating_sub(MOST_LINES as u64).max(1);
-        (oldest_number..self.next_number())
+        (self.oldest_number()..self.next_number())
             .map(|number| (number, self.lines[place(number)].as_str()))
+    }
+
+    /// The number of the oldest line kept. With no line at all, the number the first will get.
+    fn oldest_number(&self) -> u64 {
+        self.next_number().saturating_sub(MOST_LINES as u64).max(1)
+    }
+}
+
+/// A walk through the history, one line at a time, as the up and down arrows make it. Each prompt
+/// begins a new one, just after the newest line.
+#[derive(Debug)]
+pub struct HistoryWalk<'a> {
+    /// The lines walked through.
+    history: &'a History,
+    /// The number of the line brought back last. Just after the newest, where no line has been
+    /// brought back, it is the number the line being typed will get.
+    number: u64,
+}
+
+impl<'a> HistoryWalk<'a> {
+    /// A walk that has not brought anything back yet.
+    pub fn new(history: &'a History) -> HistoryWalk<'a> {
+        HistoryWalk {
+            history,
+            number: history.next_number(),
+        }
+    }
+
+    /// Goes one line back in time and gives that line. At the oldest it stays and gives nothing.
+    pub fn older(&mut self) -> Option<TypedLine> {
+        if self.number == self.history.oldest_number() {
+            return None;
+        }
+        self.number -= 1;
+        Some(self.history.lines[place(self.number)])
+    }
+
+    /// Goes one line forward and gives that line; after the newest comes an empty one. When no line
+    /// has been brought back, it stays and gives nothing.
+    pub fn newer(&mut self) -> Option<TypedLine> {
+        let after_the_newest = self.history.next_number();
+        if self.number == after_the_newest {
+            return None;
+        }
+        self.number += 1;
+        if self.number == after_the_newest {
+            Some(TypedLine::new())
+        } else {
+            Some(self.history.lines[place(self.number)])
+        }
     }
 }
 

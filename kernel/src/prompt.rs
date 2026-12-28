@@ -1,6 +1,7 @@
 //! The prompt: shows the opening screen, then reads a line, runs its command, and starts again. On
 //! other systems this part is called the "shell".
 
+use shared::history::{History, HistoryWalk};
 use shared::key_decoding::{Key, KeyDecoder};
 use shared::line_editing::TypedLine;
 use shared::text_screen::{Cursor, Ink, TextScreen};
@@ -15,7 +16,7 @@ pub fn run(mut system: System) -> ! {
     let mut decoder = KeyDecoder::new();
     loop {
         system.screen.start_typed_line(system.history.next_number());
-        let line = read_line(&mut system.screen, &mut decoder);
+        let line = read_line(&mut system.screen, &system.history, &mut decoder);
         let words = line.as_str().trim();
         // An empty line does nothing, so the next prompt has the same number.
         if words.is_empty() {
@@ -40,15 +41,20 @@ fn show_opening(screen: &mut TextScreen) {
     screen.end_line();
 }
 
-/// Lets the person type at the prompt until Enter, and gives the line.
-fn read_line(screen: &mut TextScreen, decoder: &mut KeyDecoder) -> TypedLine {
+/// Lets the person type at the prompt until Enter, and gives the line. The up and down arrows put
+/// an earlier line in its place, which can then be changed like any other.
+fn read_line(screen: &mut TextScreen, history: &History, decoder: &mut KeyDecoder) -> TypedLine {
     let mut line = TypedLine::new();
+    let mut walk = HistoryWalk::new(history);
     loop {
         match decoder.decode(keyboard::wait_for_code()) {
             Some(Key::Character(character)) => line.add(character),
             Some(Key::Backspace) => line.remove_last(),
+            // At either end of the history the line stays as it is.
+            Some(Key::Up) => line = walk.older().unwrap_or(line),
+            Some(Key::Down) => line = walk.newer().unwrap_or(line),
             Some(Key::Enter) => break,
-            Some(Key::Up | Key::Down) | None => continue,
+            None => continue,
         }
         let cursor = if line.is_full() {
             Cursor::Hollow

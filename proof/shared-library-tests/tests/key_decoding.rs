@@ -108,8 +108,13 @@ fn all_other_keys_mean_nothing_and_disturb_nothing() {
 }
 
 #[test]
-fn keys_pressed_with_ctrl_or_alt_type_nothing() {
+fn keys_pressed_with_ctrl_or_alt_do_nothing() {
     for held in [CTRL, ALT] {
+        // Enter, Backspace, and the up and down arrows.
+        let others = [0x1c, 0x0e, EXTENDED, 0x48, EXTENDED, 0x50];
+        for held in [&[held][..], &[EXTENDED, held]] {
+            assert_eq!(keys(&[held, &others].concat()), []);
+        }
         assert_eq!(typed(&[held, A, ONE, held | RELEASED, A]), "a");
         let right_one = [EXTENDED, held, A, EXTENDED, held | RELEASED, A];
         assert_eq!(typed(&right_one), "a");
