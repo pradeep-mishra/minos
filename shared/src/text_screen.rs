@@ -91,6 +91,8 @@ pub struct TextScreen {
     row: u32,
     /// The column of the writing place.
     column: u32,
+    /// Whether the word at the end of a full row is known to be whole, since a space came after it.
+    last_word_is_whole: bool,
     /// The row where the line being typed starts.
     typed_line_row: u32,
 }
@@ -116,6 +118,7 @@ impl TextScreen {
             cells,
             row: 0,
             column: TEXT_COLUMN,
+            last_word_is_whole: false,
             typed_line_row: 0,
         }
     }
@@ -157,6 +160,7 @@ impl TextScreen {
     /// everything moves up by one. Called with nothing printed, it leaves an empty row.
     pub fn end_line(&mut self) {
         self.column = TEXT_COLUMN;
+        self.last_word_is_whole = false;
         if self.row + 1 < self.grid.rows() {
             self.row += 1;
         } else {
@@ -173,6 +177,7 @@ impl TextScreen {
         }
         self.row = 0;
         self.column = TEXT_COLUMN;
+        self.last_word_is_whole = false;
     }
 
     /// Whether nothing stands above the writing place, as at startup and after
@@ -224,13 +229,19 @@ impl TextScreen {
     }
 
     /// Puts one character of a sentence at the writing place. When the row is full, the word it
-    /// belongs to moves to the next row as a whole, unless the word fills the row by itself.
+    /// belongs to moves to the next row as a whole, unless the word fills the row by itself. Spaces
+    /// between two rows are left out.
     fn add_to_sentence(&mut self, character: char, ink: Ink) {
         if self.column == self.grid.text_end() {
             if character == ' ' {
+                self.last_word_is_whole = true;
                 return;
             }
-            self.move_last_word_to_next_row();
+            if self.last_word_is_whole {
+                self.end_line();
+            } else {
+                self.move_last_word_to_next_row();
+            }
         }
         self.add(character, ink);
     }
