@@ -12,6 +12,7 @@
 
 mod compile;
 mod emulator;
+mod image;
 
 use std::env;
 use std::path::PathBuf;

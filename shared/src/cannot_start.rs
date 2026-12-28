@@ -1,6 +1,7 @@
 //! The words for every reason why minos cannot start, and the screen that shows them. The
 //! bootloader uses it; it is here so that the look can also be checked on the Mac.
 
+use crate::kernel_file::KernelFileProblem;
 use crate::picture::Picture;
 
 /// Why there is no prompt.
@@ -18,6 +19,15 @@ pub enum CannotStart {
     NoScreen,
     /// The firmware refused any other request.
     FirmwareRefused,
+}
+
+impl From<KernelFileProblem> for CannotStart {
+    fn from(problem: KernelFileProblem) -> CannotStart {
+        match problem {
+            KernelFileProblem::CutShort => CannotStart::KernelCutShort,
+            KernelFileProblem::Damaged => CannotStart::KernelDamaged,
+        }
+    }
 }
 
 impl CannotStart {
