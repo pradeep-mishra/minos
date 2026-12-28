@@ -114,3 +114,38 @@ fn a_clock_set_back_gives_no_time_and_nonsense_does_no_harm() {
         let _ = nonsense.time_since(nonsense).to_string();
     }
 }
+
+/// What the usual clock chip holds at a moment: two decimal digits in each byte, 24 hours.
+fn usual_reading(year: u8, month: u8, day: u8, time: [u8; 3]) -> ClockReading {
+    let digits = |number: u8| number / 10 * 16 + number % 10;
+    let [hour, minute, second] = time.map(digits);
+    ClockReading {
+        second,
+        minute,
+        hour,
+        day: digits(day),
+        month: digits(month),
+        year: digits(year),
+        format: 0b010,
+    }
+}
+
+#[test]
+fn hours_count_up_from_two_clock_readings() {
+    // From eleven in the evening, so that every case but the first crosses the end of a year.
+    let started = DateTime::from(usual_reading(26, 12, 31, [23, 0, 0]));
+    for ((year, month, day), time, expected) in [
+        (
+            (26, 12, 31),
+            [23, 59, 59],
+            "0 hours, 59 minutes, 59 seconds",
+        ),
+        ((27, 1, 1), [0, 0, 0], "1 hour, 0 minutes, 0 seconds"),
+        ((27, 1, 1), [0, 1, 1], "1 hour, 1 minute, 1 second"),
+        ((27, 1, 1), [23, 0, 0], "24 hours, 0 minutes, 0 seconds"),
+        ((27, 1, 2), [0, 0, 0], "25 hours, 0 minutes, 0 seconds"),
+    ] {
+        let now = DateTime::from(usual_reading(year, month, day, time));
+        assert_eq!(now.time_since(started).to_string(), expected);
+    }
+}
