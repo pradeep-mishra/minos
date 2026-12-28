@@ -70,6 +70,25 @@ memory.
 
 The up and down arrows bring back earlier commands.
 
+## See a crash
+
+```
+cargo run crash-test
+```
+
+This builds a second image, `image/minos-crash-test.img`, and starts it. It is the same minos with
+one more command, `crash`, which breaks minos on purpose. The screen then says what went wrong:
+
+| Type | What happens |
+|---|---|
+| `crash` | Nothing breaks. It lists the three choices. |
+| `crash code` | minos's own code fails. The screen names the source file and the line. |
+| `crash memory` | minos uses memory it must not touch. The screen names the address. |
+| `crash stack` | minos runs out of stack, where a program keeps track of unfinished work. |
+
+After a crash minos does nothing more, not even `shutdown`. Close the emulator's window, and start
+again to try the next one.
+
 ## Put it on a USB stick
 
 **This erases everything on the stick.** minos itself never writes to a disk, neither the stick nor

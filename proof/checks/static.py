@@ -12,10 +12,6 @@ from kit.checks import PROGRAMS, Failure, Stage, check, expect_equal
 SOURCES = PROGRAMS + ("proof/",)
 """Whatever holds code."""
 
-WAITING = {"crash_message": "plan 4 shows crashes with it"}
-"""Files of the shared library that no program uses yet, and what they wait for. Plan 4 removes the
-last one."""
-
 PC_KERNEL = ["--package", "kernel", "--target", "x86_64-unknown-none"]
 PC_BOOTLOADER = ["--package", "bootloader", "--target", "x86_64-unknown-uefi"]
 MAC_PACKAGES = ["shared", "build-tool", "shared-library-tests"]
@@ -107,15 +103,13 @@ def unused_code(run, evidence):
     takes. So in a copy the shared library is made a part of each program, and the compiler is asked
     there. What it finds unused in every program is used by none.
 
-    What only the tests use, or only other unused code, counts as unused. A file that waits for a
-    later plan counts as used, and so does what it uses."""
+    What only the tests use, or only other unused code, counts as unused."""
     crash_test = [*PC_KERNEL, "--features", "crash-test"]
     unused = set.intersection(
         unused_when_built_in(run, "bootloader", PC_BOOTLOADER),
         unused_when_built_in(run, "kernel", PC_KERNEL),
         unused_when_built_in(run, "kernel", crash_test),
     )
-    evidence.note("counted as used, though no program uses it yet", WAITING)
     fail_if_any("Offered by the shared library, used by no program:", sorted(unused))
 
 
@@ -137,11 +131,6 @@ def unused_when_built_in(run, program, words):
             text = re.sub(r"(?<![\w:])shared::", "crate::shared::", path.read_text())
             path.write_text(text)
     library_start = (library / "lib.rs").read_text().replace("#![no_std]\n", "")
-    for name in WAITING:
-        if f"pub mod {name};" not in library_start:
-            raise Failure(f"The shared library has no file {name} that could wait for a plan.")
-        waiting = f"#[allow(dead_code)]\npub mod {name};"
-        library_start = library_start.replace(f"pub mod {name};", waiting)
     (library / "mod.rs").write_text(library_start)
     (library / "lib.rs").unlink()
     main = sources / "main.rs"
