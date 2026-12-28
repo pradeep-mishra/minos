@@ -49,7 +49,7 @@ def main():
     checks = find_all_checks()
     if asked.list:
         for check in checks:
-            print(f"{check.name:<28}{check.scenario:<8}{check.covers}")
+            print(f"{check.name:<33}{check.scenario:<8}{check.covers}")
         print(f"{len(checks)} checks")
         return 0
     font.check_all_files()
