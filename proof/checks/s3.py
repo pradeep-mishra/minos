@@ -70,7 +70,7 @@ def processors(run, evidence):
             answer = (SHORT_MAKERS.get(maker, maker), model or "not given by this PC")
             answers.add(answer)
             labels = [("Maker  ", QUIET), ("Model  ", QUIET)]
-            rows = [line(label, words) for label, words in zip(labels, answer)]
+            rows = [line(label, value) for label, value in zip(labels, answer)]
             expect_answer(pc, name, "cpu", rows)
     # Were they all the same processor, a fixed answer would do.
     expect_equal("How many different answers there were", len(PROCESSORS), len(answers))

@@ -15,7 +15,8 @@ fn moment(date: (u16, u8, u8), time: (u8, u8, u8)) -> DateTime {
     }
 }
 
-/// What the chip holds on 27 December 2026 at seven past, with the hour and the format given.
+/// What the chip holds on 27 December 2026, 41 minutes and 7 seconds past the hour given, in the
+/// format given.
 fn reading(hour: u8, format: u8) -> ClockReading {
     let has_plain_numbers = format & 0b100 != 0;
     let (second, minute, day, month, year) = if has_plain_numbers {

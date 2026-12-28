@@ -43,6 +43,7 @@ def ask(pc, evidence, command, number):
         except Unreadable:
             rows = []  # minos was still drawing.
         if len(rows) == 4 and [rows[0], *rows[2:]] == around:
+            clock_chip = emulated_clock(pc) if command == "date" else None
             break
         if taken > sent + ANSWER_LIMIT:
             pc.save_look(f"no-answer-to-{command}")
@@ -51,7 +52,20 @@ def ask(pc, evidence, command, number):
     evidence.save(f"{number:02}-{command}.png", picture.to_png())
     evidence.note(f"{command}, seconds from Enter to the picture", round(taken - sent, 3))
     evidence.note(command, answer)
+    if clock_chip is not None:
+        evidence.note("the emulator's own clock right after, for comparison only", clock_chip)
     return answer, taken
+
+
+def emulated_clock(pc):
+    """What the emulated clock chip holds now, as the emulator itself says. It is only written to the
+    log and decides nothing: beside a `date` that is too far off, it tells whether minos read the
+    clock wrongly or the clock itself was behind."""
+    parts = pc.ask("qom-get", path="/machine", property="rtc-time")
+    # The emulator counts years from 1900 and months from 0, as programs in C do.
+    year, month = parts["tm_year"] + 1900, parts["tm_mon"] + 1
+    day, hour, minute, second = (parts[f"tm_{name}"] for name in ("mday", "hour", "min", "sec"))
+    return f"{year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}"
 
 
 def date_in(answer):
@@ -90,7 +104,11 @@ def wait_until(moment):
 )
 def clock_crosses_midnight(run, evidence):
     """Starts each clock shortly before midnight. The emulator sets it going just before it first
-    replies, so the time since then is what must have been added to the chosen time."""
+    replies, so the time since then is what must have been added to the chosen time.
+
+    minos nearly always seems a little behind, for two reasons that are not its own. While the PC
+    starts, before minos runs, the firmware sets the clock back by up to about a second. And the
+    clock counts whole seconds, so it leaves out the part of a second that has already passed."""
     for name, (midnight, day_before, day_after) in MIDNIGHTS.items():
         evidence.note("clock", name)
         chosen = midnight - timedelta(seconds=BEFORE_MIDNIGHT)
