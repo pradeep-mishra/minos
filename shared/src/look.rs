@@ -100,3 +100,7 @@ pub const WIDEST_TEXT: u32 = 80;
 pub const MARGIN_NUMBER_WIDTH: usize = 5;
 /// The column of the prompt's `>`.
 pub const PROMPT_SIGN_COLUMN: u32 = 6;
+/// Letters a label on the light ground takes, the space after it included.
+pub const LABEL_WIDTH: u32 = 7;
+/// Rows a text on the light ground may take before it is cut, so that what to do always shows.
+pub const LONGEST_VALUE_ROWS: u32 = 10;

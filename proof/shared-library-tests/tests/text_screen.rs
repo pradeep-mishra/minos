@@ -90,6 +90,19 @@ fn a_row_that_is_exactly_full_swallows_the_spaces_after_it() {
 }
 
 #[test]
+fn a_whole_word_that_ends_a_row_exactly_stays_there() {
+    let test = TestScreen::new(640, 480);
+    let mut screen = test.text_screen();
+    let full_row = format!("{} end", "a".repeat(67));
+    screen.print(Ink::Text, &full_row);
+    screen.print(Ink::Text, " next");
+    assert_eq!(
+        test.read().words,
+        [at_text_column(&full_row), at_text_column("next")]
+    );
+}
+
+#[test]
 fn a_word_longer_than_a_row_breaks_at_the_last_cell() {
     let test = TestScreen::new(1280, 800);
     let word = "m".repeat(200);

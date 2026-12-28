@@ -2,6 +2,7 @@
 //! bootloader uses it; it is here so that the look can also be checked on the Mac.
 
 use crate::kernel_file::KernelFileProblem;
+use crate::light_screen::LightScreen;
 use crate::picture::Picture;
 
 /// Why there is no prompt.
@@ -62,7 +63,14 @@ impl CannotStart {
     }
 
     /// Takes the screen over and shows the whole message on the light ground.
-    pub fn show(self, _picture: Picture) {
-        todo!("part B")
+    pub fn show(self, picture: Picture) {
+        let mut screen = LightScreen::take_over(picture);
+        screen.title(CannotStart::TITLE);
+        screen.blank_row();
+        screen.line(self.reason());
+        screen.blank_row();
+        for advice in self.what_to_do() {
+            screen.line(advice);
+        }
     }
 }
