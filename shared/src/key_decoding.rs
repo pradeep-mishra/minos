@@ -75,7 +75,17 @@ impl KeyDecoder {
     /// Takes the next code from the keyboard, in the classic PC numbering ("scan code set 1", which
     /// the keyboard driver always delivers). Gives a key when one goes down or repeats, and nothing
     /// for a key that comes up, that means nothing to minos, or whose code is not complete yet.
+    ///
+    /// While Ctrl or Alt is held it gives nothing at all. Shift and Caps Lock are still noted then,
+    /// so that the next character is right once Ctrl or Alt has been let go.
     pub fn decode(&mut self, code: u8) -> Option<Key> {
+        let key = self.understand(code);
+        let is_combination = self.ctrl_held.contains(&true) || self.alt_held.contains(&true);
+        key.filter(|_| !is_combination)
+    }
+
+    /// Understands the next code, whether Ctrl or Alt is held or not.
+    fn understand(&mut self, code: u8) -> Option<Key> {
         match core::mem::take(&mut self.announced) {
             Announced::Pause(more) => {
                 if more > 0 {
@@ -133,9 +143,6 @@ impl KeyDecoder {
 
     /// The character a key types, given what is held and whether Caps Lock is on.
     fn character(&self, code: u8) -> Option<char> {
-        if self.ctrl_held.contains(&true) || self.alt_held.contains(&true) {
-            return None;
-        }
         CHARACTER_ROWS
             .iter()
             .find_map(|(first_code, plain, shifted)| {
