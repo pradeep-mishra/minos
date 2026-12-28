@@ -194,6 +194,13 @@ class Emulator:
         self.type(words)
         self.press("ret")
 
+    def run_last(self, words):
+        """Types a line and holds Enter down. For a command that ends the session: the emulator may
+        be gone before the key could come up again."""
+        self.type(words)
+        self.evidence.note("keys", "ret, held")
+        self.send_key("ret", True)
+
     # The screen.
 
     def picture(self):

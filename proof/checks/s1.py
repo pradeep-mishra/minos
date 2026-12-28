@@ -174,7 +174,7 @@ def last_words(run, evidence):
     for command, words in LAST_WORDS.items():
         with run.start(evidence, "-action", "reboot=shutdown,shutdown=pause") as pc:
             pc.wait_for_prompt(1, START_LIMIT)
-            pc.run(command)
+            pc.run_last(command)
             pc.expect(command, OPENING + [prompt(1, command, cursor="")] + words)
 
 
@@ -203,7 +203,7 @@ def disks_unchanged(run, evidence):
         pc.save_look("before-clear")
         pc.run("clear")
         pc.expect("cleared", [prompt(5)])
-        pc.run("shutdown")
+        pc.run_last("shutdown")
         expect_equal("The emulator's exit code", 0, pc.wait_for_end(START_LIMIT))
     after = [checksum(stick), checksum(second)]
     evidence.note("checksums before", before)
@@ -418,9 +418,8 @@ def readme(run, evidence):
     text = (run.project / "README.md").read_text()
 
     def section(heading):
-        """The text under a heading, on one line."""
-        found = text.partition(f"\n## {heading}\n")[2].partition("\n## ")[0]
-        return " ".join(found.split())
+        """The text under a heading."""
+        return text.partition(f"\n## {heading}\n")[2].partition("\n## ")[0]
 
     tools, _, only_for_checks = section("Install the tools").partition("Only the checks")
     phrases_in_order = {
@@ -449,13 +448,13 @@ def readme(run, evidence):
         ),
     }
     for name, (words, phrases) in phrases_in_order.items():
-        place = 0
+        words, place = " ".join(words.split()), 0
         for phrase in phrases:
             place = words.find(phrase, place)
             if place < 0:
                 raise Failure(f'In {name}, the README lacks "{phrase}", or has it too early.')
 
-    table = re.findall(r"^\| `(\w+)` \| (.+) \|$", text, re.MULTILINE)
+    table = re.findall(r"^\| `(\w+)` \| (.+) \|$", section("Commands"), re.MULTILINE)
     expect_equal("The README's commands", [entry for group in HELP for entry in group], table)
     notice = (run.project / "proof" / "font" / "spleen-LICENSE").read_text()
     if notice not in text:

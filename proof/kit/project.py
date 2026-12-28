@@ -61,6 +61,7 @@ class Run:
         self.folder = Path(tempfile.mkdtemp(prefix="minos-proof-"))
         self.project = self.folder / "minos"
         self.lock = threading.Lock()
+        self.cargo_lock = threading.Lock()
         self.built_image = None
         self.folders = 0
         for name in git("ls-files", "--cached", "--others", "--exclude-standard"):
@@ -116,7 +117,11 @@ class Run:
         image = image or self.copy_of_image()
         command = readme_command(START, self.project / "README.md")
         command += ["-set", f"drive.stick.file={image}", *extra_words]
-        pc = Emulator(command, self.project, str(self.new_folder()), evidence)
+        folder = str(self.new_folder())
+        # Each time Cargo is asked to run the build tool, it first puts the tool in its place anew.
+        # Another start at that very moment would not find it, so they go one by one.
+        with self.cargo_lock:
+            pc = Emulator(command, self.project, folder, evidence)
         drives = [drive["inserted"]["file"] for drive in pc.ask("query-block") if "inserted" in drive]
         if str(image) not in drives:
             pc.stop()
