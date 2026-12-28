@@ -17,6 +17,9 @@ pub const KERNEL_LOWEST_ADDRESS: u64 = 0xffff_ffff_8000_0000;
 /// The first address after the space kept for the kernel's code and data: 64 MB above the lowest.
 pub const KERNEL_END_ADDRESS: u64 = KERNEL_LOWEST_ADDRESS + 64 * 1024 * 1024;
 
+/// Where the kernel reaches the registers of the processor's own timer.
+pub const TIMER_REGISTERS_ADDRESS: u64 = 0xffff_ffff_a000_0000;
+
 /// The most memory areas the handover can list. Neighbours of the same kind are joined first, so
 /// real PCs stay far below this.
 pub const MOST_MEMORY_AREAS: usize = 512;
@@ -50,7 +53,7 @@ pub struct Handover {
     pub stack_end_address: u64,
     /// How many of `memory_areas` are filled in.
     pub memory_area_count: usize,
-    /// All of the PC's memory, lowest address first.
+    /// All of the PC's memory, in the firmware's order.
     pub memory_areas: [MemoryArea; MOST_MEMORY_AREAS],
 }
 

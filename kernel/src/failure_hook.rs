@@ -11,8 +11,5 @@ pub fn prepare(_handover: &'static Handover) {}
 /// Stops the PC here for good.
 #[panic_handler]
 fn stop_after_failure(_failure: &PanicInfo) -> ! {
-    loop {
-        x86_64::instructions::interrupts::disable();
-        x86_64::instructions::hlt();
-    }
+    crate::stop()
 }

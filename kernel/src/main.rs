@@ -15,6 +15,7 @@ mod keyboard;
 mod memory;
 mod pci;
 mod processor;
+mod processor_tables;
 mod prompt;
 mod system;
 mod timer;
@@ -37,7 +38,7 @@ const _: KernelEntry = start_kernel;
 extern "sysv64" fn start_kernel(handover: &'static Handover) -> ! {
     // From here on a failure can be shown, so these two come first.
     failure_hook::prepare(handover);
-    faults::prepare(handover);
+    processor_tables::prepare(handover);
 
     let mut memory = Memory::new(handover.memory_areas());
     let cells = memory
@@ -53,6 +54,15 @@ extern "sysv64" fn start_kernel(handover: &'static Handover) -> ! {
         history: History::new(),
         memory,
         clock: Clock::start(),
-        firmware: Firmware::new(handover.reset_system_address),
+        // SAFETY: the address comes from the handover.
+        firmware: unsafe { Firmware::new(handover.reset_system_address) },
     })
+}
+
+/// Stops the PC for good. The screen stays as it is.
+fn stop() -> ! {
+    loop {
+        x86_64::instructions::interrupts::disable();
+        x86_64::instructions::hlt();
+    }
 }
