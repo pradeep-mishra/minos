@@ -4,9 +4,12 @@ emulator itself says about the PC it imitates, asked through its control channel
 import re
 
 from checks.s1 import OPENING
-from kit.checks import Failure, check, expect_equal
+from kit.checks import PROGRAMS, Failure, check, expect_equal
 from kit.emulator import START_LIMIT
 from kit.screen import EMPTY_ROW, QUIET, line, prompt
+
+REACHED_BY = PROGRAMS + ("README.md", "proof/checks/s1.py")
+"""Files whose change can turn a check of this file. S1's says what the opening screen shows."""
 
 SHORT_MAKERS = {"GenuineIntel": "Intel", "AuthenticAMD": "AMD"}
 """The makers minos calls by their usual names. Any other stands as the processor spells it."""
@@ -57,7 +60,12 @@ def expect_answer(pc, name, command, answer):
     pc.expect(name, rows[-row_count:])
 
 
-@check("processors", "S3", "`cpu` names maker and model of five processors")
+@check(
+    "processors",
+    "S3",
+    "`cpu` names maker and model of five processors",
+    reached_by=REACHED_BY,
+)
 def processors(run, evidence):
     """The emulator is asked which processor it imitates, and `cpu` must say the same."""
     answers = set()
@@ -76,7 +84,12 @@ def processors(run, evidence):
     expect_equal("How many different answers there were", len(PROCESSORS), len(answers))
 
 
-@check("memory-amounts", "S3", "`memory` adds up and is right at 256 MB and at 6 GB")
+@check(
+    "memory-amounts",
+    "S3",
+    "`memory` adds up and is right at 256 MB and at 6 GB",
+    reached_by=REACHED_BY,
+)
 def memory_amounts(run, evidence):
     """The total may be a little less than the PC has, since the firmware keeps some for itself."""
     for given in (256, 6 * 1024):
@@ -147,7 +160,12 @@ def expect_devices(run, evidence, name, words):
     return devices
 
 
-@check("devices-listed", "S3", "`devices` is the emulator's own list; one more card, one more line")
+@check(
+    "devices-listed",
+    "S3",
+    "`devices` is the emulator's own list; one more card, one more line",
+    reached_by=REACHED_BY,
+)
 def devices_listed(run, evidence):
     """First the PC of the README, then the same with a network card."""
     before = expect_devices(run, evidence, "the-start-settings", [])
@@ -156,7 +174,12 @@ def devices_listed(run, evidence):
     expect_equal("How many devices the card adds", 1, len(after) - len(before))
 
 
-@check("devices-behind-bridges", "S3", "a card behind two bridges is listed, and both bridges")
+@check(
+    "devices-behind-bridges",
+    "S3",
+    "a card behind two bridges is listed, and both bridges",
+    reached_by=REACHED_BY,
+)
 def devices_behind_bridges(run, evidence):
     """The card must really be on a bus of its own, or this would show nothing."""
     devices = expect_devices(run, evidence, "behind-bridges", BEHIND_BRIDGES)
@@ -166,7 +189,12 @@ def devices_behind_bridges(run, evidence):
             raise Failure(f"The PC was not put together as meant: {devices}")
 
 
-@check("devices-of-unknown-kind", "S3", "a device of a kind minos does not know is listed as such")
+@check(
+    "devices-of-unknown-kind",
+    "S3",
+    "a device of a kind minos does not know is listed as such",
+    reached_by=REACHED_BY,
+)
 def devices_of_unknown_kind(run, evidence):
     """The emulator's device for teaching has no class."""
     devices = expect_devices(run, evidence, "unknown-kind", UNKNOWN_DEVICE)
@@ -174,7 +202,12 @@ def devices_of_unknown_kind(run, evidence):
     expect_equal("How many devices have no known kind", 1, len(unknown))
 
 
-@check("devices-long-list", "S3", "of more devices than rows, the last ones and the count stay")
+@check(
+    "devices-long-list",
+    "S3",
+    "of more devices than rows, the last ones and the count stay",
+    reached_by=REACHED_BY,
+)
 def devices_long_list(run, evidence):
     """Fills nearly every place on the first bus."""
     devices = expect_devices(run, evidence, "a-long-list", MANY_DEVICES)

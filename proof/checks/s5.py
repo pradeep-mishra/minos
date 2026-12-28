@@ -4,9 +4,13 @@ import re
 import time
 
 from checks.s1 import LAST_WORDS, OPENING
-from kit.checks import Failure, check, expect_equal
+from kit.checks import PROGRAMS, Failure, check, expect_equal
 from kit.emulator import START_LIMIT
 from kit.screen import EMPTY_ROW, MARK, line, prompt
+
+REACHED_BY = PROGRAMS + ("README.md", "proof/checks/s1.py")
+"""Files whose change can turn a check of this file. S1's says what the opening screen
+shows, and the last words of both commands."""
 
 SESSION = ["help", "devices", "echo before the restart", "memory", "cpu", "help"]
 """Commands whose answers fill more than one screen."""
@@ -49,7 +53,12 @@ SESSIONS = {"straight-away": lambda pc: 1, "after-a-session": long_session}
 """What happens before the restart or the switching off. Each gives the number of the prompt."""
 
 
-@check("restart", "S5", "`reboot` brings back the opening screen, with nothing kept from before")
+@check(
+    "restart",
+    "S5",
+    "`reboot` brings back the opening screen, with nothing kept from before",
+    reached_by=REACHED_BY,
+)
 def restart(run, evidence):
     """No key is pressed between `reboot` and the opening screen."""
     for name, use in SESSIONS.items():
@@ -83,7 +92,12 @@ def restart(run, evidence):
                 raise Failure(f"The restart took so long that {shown} s of uptime prove nothing.")
 
 
-@check("switch-off", "S5", "after `shutdown` the emulator ends by itself, with exit code 0")
+@check(
+    "switch-off",
+    "S5",
+    "after `shutdown` the emulator ends by itself, with exit code 0",
+    reached_by=REACHED_BY,
+)
 def switch_off(run, evidence):
     """The kit does not stop the emulator here: if it still runs, that is a failure."""
     for name, use in SESSIONS.items():
@@ -97,7 +111,12 @@ def switch_off(run, evidence):
             expect_equal("The emulator's exit code", 0, code)
 
 
-@check("last-words-after-a-session", "S5", "the words of both commands on a screen that scrolls")
+@check(
+    "last-words-after-a-session",
+    "S5",
+    "the words of both commands on a screen that scrolls",
+    reached_by=REACHED_BY,
+)
 def last_words_after_a_session(run, evidence):
     """The emulator is told to stand still instead, so that the words can be read. Straight after
     startup, S1's `last-words` reads them."""

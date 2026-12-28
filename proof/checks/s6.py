@@ -20,6 +20,10 @@ from kit.screen import (
     read,
 )
 
+REACHED_BY = PROGRAMS + ("README.md", "proof/checks/s1.py")
+"""Files whose change can turn a check of this file. S1's says what the opening screen
+shows, and what `help` answers."""
+
 CRASH_TEST = "## See a crash"
 """The README's heading over the crash-test command."""
 CRASH_SOURCE = "kernel/src/commands/crash.rs"
@@ -155,7 +159,12 @@ def crash_and_stay(run, evidence, command):
         expect_no_restart(pc)
 
 
-@check("crash-choices", "S6", "`help` lists `crash`, and `crash` alone or misspelt breaks nothing")
+@check(
+    "crash-choices",
+    "S6",
+    "`help` lists `crash`, and `crash` alone or misspelt breaks nothing",
+    reached_by=REACHED_BY,
+)
 def crash_choices(run, evidence):
     """Every wrong way to type it lists the choices, and the next command still works."""
     with start_crash_test(run, evidence) as pc:
@@ -175,25 +184,45 @@ def crash_choices(run, evidence):
         pc.expect("still-works", rows)
 
 
-@check("crash-code", "S6", "`crash code` names the source file and line, and the message stays")
+@check(
+    "crash-code",
+    "S6",
+    "`crash code` names the source file and line, and the message stays",
+    reached_by=REACHED_BY,
+)
 def crash_code(run, evidence):
     """The line must be the one in the source that breaks."""
     crash_and_stay(run, evidence, "crash code")
 
 
-@check("crash-memory", "S6", "`crash memory` names the address, and the message stays")
+@check(
+    "crash-memory",
+    "S6",
+    "`crash memory` names the address, and the message stays",
+    reached_by=REACHED_BY,
+)
 def crash_memory(run, evidence):
     """The address must be the one the source uses."""
     crash_and_stay(run, evidence, "crash memory")
 
 
-@check("crash-stack", "S6", "`crash stack` says that the stack is full, and the message stays")
+@check(
+    "crash-stack",
+    "S6",
+    "`crash stack` says that the stack is full, and the message stays",
+    reached_by=REACHED_BY,
+)
 def crash_stack(run, evidence):
     """No place is given."""
     crash_and_stay(run, evidence, "crash stack")
 
 
-@check("crash-over-a-used-screen", "S6", "nothing of a half-full or scrolled screen shows through")
+@check(
+    "crash-over-a-used-screen",
+    "S6",
+    "nothing of a half-full or scrolled screen shows through",
+    reached_by=REACHED_BY,
+)
 def crash_over_a_used_screen(run, evidence):
     """Each crash after the screen has scrolled, and one over a screen that is half full."""
     for command, message in expected_messages(run).items():
@@ -217,7 +246,12 @@ def crash_over_a_used_screen(run, evidence):
         expect_no_restart(pc)
 
 
-@check("normal-image-lacks-crash", "S6", "the normal image does not know `crash`")
+@check(
+    "normal-image-lacks-crash",
+    "S6",
+    "the normal image does not know `crash`",
+    reached_by=REACHED_BY,
+)
 def normal_image_lacks_crash(run, evidence):
     """`crash` is an unknown command there, and `help` does not list it."""
     unknown = line(
@@ -260,7 +294,7 @@ A_VERY_LONG_REASON = [
     "S6",
     "another processor fault, and a reason too long for its rows",
     stage=Stage.ON_THE_MAC,
-    reached_by=PROGRAMS + ("proof/shared-library-tests/",),
+    reached_by=PROGRAMS + ("proof/checks/s1.py", "proof/shared-library-tests/"),
 )
 def crash_messages_drawn_on_the_mac(run, evidence):
     """The two messages no choice of `crash` brings about. The shared library draws them into a

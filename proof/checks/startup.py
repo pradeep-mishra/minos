@@ -6,11 +6,14 @@ import time
 from datetime import datetime, timezone
 
 from checks.s1 import OPENING
-from kit.checks import Failure, Stage, check
+from kit.checks import PROGRAMS, Failure, Stage, check
 from kit.emulator import START_LIMIT
 from kit.image import find_file
 from kit.screen import COLOURS, GROUND, MARK, Unreadable, prompt, read
 from kit.timing import one_set
+
+REACHED_BY = PROGRAMS + ("README.md", "proof/checks/s1.py")
+"""Files whose change can turn a check of this file. S1's says what the opening screen shows."""
 
 STARTS = 10
 """How many starts make a set. None is left out."""
@@ -36,6 +39,7 @@ PICTURES_IN_A_ROW = 6
     "S1",
     "ten starts, each under 5 s; minos's own share 0.2 s or less",
     stage=Stage.STARTUP,
+    reached_by=REACHED_BY,
 )
 def startup_time(run, evidence):
     """Starts the already built image ten times in a row."""
