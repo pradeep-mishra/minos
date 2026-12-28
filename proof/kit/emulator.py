@@ -240,10 +240,14 @@ class Emulator:
         self.evidence.save(f"{name}.txt", words.encode() + b"\n")
 
     def wait_for(self, what, is_there, limit=ANSWER_LIMIT):
-        """Looks at the screen until `is_there` says yes to it, and gives that screen."""
-        deadline = time.monotonic() + limit
+        """Looks at the screen until `is_there` says yes to it, and gives that screen.
+
+        Gives up after `limit` seconds, or sooner if minos has drawn something else and changed
+        nothing for as long as an answer may take: then waiting longer is no use."""
+        started = last_change = time.monotonic()
+        last_seen = None
         while True:
-            seen = "Nothing drawn by minos."
+            seen = None
             try:
                 screen = read(self.picture())
                 if screen is not None:
@@ -257,8 +261,12 @@ class Emulator:
                 self.listener.join()
                 printed = "".join(self.printed)
                 raise Failure(f"The emulator ended while waiting for {what}.\n{printed}") from None
-            if time.monotonic() > deadline:
-                raise Failure(f"Waited {limit} seconds for {what}. On the screen then:\n{seen}")
+            now = time.monotonic()
+            if seen is None or seen != last_seen:
+                last_seen, last_change = seen, now
+            if now > started + limit or now > last_change + ANSWER_LIMIT:
+                waited = f"Waited {now - started:.0f} seconds for {what}."
+                raise Failure(f"{waited} On the screen then:\n{seen or 'Nothing drawn by minos.'}")
             time.sleep(LOOK_PAUSE)
 
     def wait_for_prompt(self, number, limit=ANSWER_LIMIT):
