@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ril *)",
+      "Bash(git *)",
+      "Edit(./**)",
+      "Read(./**)",
+      "Read(//Users/pradeep.mishra/.claude/plugins/cache/ril/ril/b75c2efcf6f6/**)"
+    ],
+    "deny": [
+      "Edit(.claude/**)"
+    ]
+  }
+}
