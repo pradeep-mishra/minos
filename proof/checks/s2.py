@@ -4,7 +4,7 @@ soon a key shows has a file of its own, `key_timing.py`."""
 import time
 
 from checks.s1 import OPENING, SCREENS
-from kit.checks import check
+from kit.checks import PROGRAMS, check
 from kit.emulator import KEY_PAUSE, START_LIMIT, key_for
 from kit.screen import (
     EMPTY_ROW,
@@ -16,6 +16,9 @@ from kit.screen import (
     line,
     prompt,
 )
+
+REACHED_BY = PROGRAMS + ("README.md", "proof/checks/s1.py")
+"""Files whose change can turn a check of this file. S1's says what the opening screen shows."""
 
 LONGEST_LINE = 200
 """Characters a line may have. Keys typed after that are ignored."""
@@ -32,6 +35,11 @@ LONG_LINE = (
 )
 """A line of exactly 200 characters, the one in the chosen pictures."""
 assert len(LONG_LINE) == LONGEST_LINE
+
+
+def s2_check(name, covers):
+    """Marks a function as a check of S2."""
+    return check(name, "S2", covers, reached_by=REACHED_BY)
 
 
 def wrapped(words, columns, colour):
@@ -128,6 +136,11 @@ class Session:
     def enter(self, *answer):
         """Presses Enter, which must give these rows as the answer."""
         self.pc.press("ret")
+        self.line_was_run(*answer)
+
+    def line_was_run(self, *answer):
+        """Notes that Enter was pressed, with these rows as the answer. A line without words gives
+        none, and its number is used again."""
         self.above += typed_rows(self.number, self.typed, self.columns, cursor="")
         if self.typed.strip():
             self.above += [*answer, EMPTY_ROW]
@@ -180,7 +193,7 @@ def history_rows(lines, first_number, columns):
     return rows
 
 
-@check("every-character", "S2", "each of the 95 characters, typed once, shows at the cursor")
+@s2_check("every-character", "each of the 95 characters, typed once, shows at the cursor")
 def every_character(run, evidence):
     """Types them one by one on one line, and looks at the whole screen after each."""
     with run.start(evidence) as pc:
@@ -191,7 +204,7 @@ def every_character(run, evidence):
         session.keep("all-95")
 
 
-@check("capitals", "S2", "capitals by either Shift and by Caps Lock, which leaves the rest alone")
+@s2_check("capitals", "capitals by either Shift and by Caps Lock, which leaves the rest alone")
 def capitals(run, evidence):
     """Presses the same keys with the left Shift, the right one, Caps Lock, and both together."""
     plain = "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./ "
@@ -243,7 +256,7 @@ def hold(pc, key, times):
     pc.send_key(key, False)
 
 
-@check("held-keys", "S2", "a held key repeats until released; Backspace stops at the prompt")
+@s2_check("held-keys", "a held key repeats until released; Backspace stops at the prompt")
 def held_keys(run, evidence):
     """Holds a letter, then Backspace for longer than there is anything to take away."""
     with run.start(evidence) as pc:
@@ -263,7 +276,42 @@ def held_keys(run, evidence):
         session.keep("typing-goes-on")
 
 
-@check("echo", "S2", "echo prints its words, keeps the spaces between them, and wraps")
+@s2_check("held-arrows", "a held arrow walks on, one line for each repeat")
+def held_arrows(run, evidence):
+    """Holds each arrow for a few lines, then for longer than there are lines."""
+    lines = ["echo one", "echo two", "echo three", "echo four", "echo five"]
+    with run.start(evidence) as pc:
+        session = Session(pc)
+        for typed in lines:
+            session.echo(typed[len("echo ") :])
+        for key, times, brings in [
+            ("up", 3, lines[-3]),
+            ("up", 30, lines[0]),
+            ("down", 2, lines[2]),
+            ("down", 30, ""),
+        ]:
+            hold(pc, key, times)
+            session.line_becomes(brings)
+            session.keep(f"{key}-{times}-times")
+            session.expect_nothing_changed()  # No repeat comes after the release.
+
+
+@s2_check("held-enter", "held Enter runs a line once, then gives one empty prompt a repeat")
+def held_enter(run, evidence):
+    """The empty prompts keep their number, and none of them is in the history."""
+    with run.start(evidence) as pc:
+        session = Session(pc)
+        session.type("echo one")
+        hold(pc, "ret", 10)
+        session.line_was_run(line("one"))
+        for _ in range(9):
+            session.line_was_run()
+        session.keep("ten-times")
+        session.run("history", *history_rows(["echo one", "history"], 1, session.columns))
+        session.keep("run-once")
+
+
+@s2_check("echo", "echo prints its words, keeps the spaces between them, and wraps")
 def echo(run, evidence):
     """The first part is the chosen picture `answer-echo.png`."""
     with run.start(evidence) as pc:
@@ -277,7 +325,7 @@ def echo(run, evidence):
         session.keep("spaces-kept")
 
 
-@check("history-list", "S2", "history lists every line since startup, numbered as its prompt was")
+@s2_check("history-list", "history lists every line since startup, numbered as its prompt was")
 def history_list(run, evidence):
     """The chosen picture `answer-history.png`, with an unknown command and repeats in the list."""
     lines = ["date", "hello", LONG_LINE, "echo Hello, World!", "memory", "date", "date"]
@@ -289,7 +337,7 @@ def history_list(run, evidence):
         session.keep("answer-history")
 
 
-@check("history-of-100", "S2", "only the latest 100 lines remain, and the numbers carry on")
+@s2_check("history-of-100", "only the latest 100 lines remain, and the numbers carry on")
 def history_of_100(run, evidence):
     """Types 111 lines, one of them long, as in the chosen picture `answer-history-100-lines.png`.
     Then walks back with the up arrow to the oldest that is left."""
@@ -318,7 +366,7 @@ def history_of_100(run, evidence):
         session.expect_nothing_changed()
 
 
-@check("arrows", "S2", "up and down walk through the earlier lines; one can be changed and run")
+@s2_check("arrows", "up and down walk through the earlier lines; one can be changed and run")
 def arrows(run, evidence):
     """Walks to both ends and past them, from an empty and from a half-typed line."""
     with run.start(evidence) as pc:
@@ -357,13 +405,17 @@ def arrows(run, evidence):
         session.keep("changed")
         session.enter(line("three"))
         session.keep("changed-and-run")
-        session.arrow("up", "echo three")
-        session.arrow("up", "echo two")
+        # Both the changed line and the one it was made from are in the history now.
+        for brings in ("echo three", "echo two", "hello", "echo one"):
+            session.arrow("up", brings)
+        session.keep("the-original-is-unchanged")
+        for brings in ("hello", "echo two"):
+            session.arrow("down", brings)
         session.enter(line("two"))
         session.keep("run-as-it-was")
 
 
-@check("scrolling", "S2", "clear leaves a prompt at the top; past the bottom the screen moves up")
+@s2_check("scrolling", "clear leaves a prompt at the top; past the bottom the screen moves up")
 def scrolling(run, evidence):
     """Clears a used screen, then fills it far past its last row."""
     with run.start(evidence) as pc:
@@ -434,25 +486,25 @@ def line_over_rows(run, evidence, letter_size):
             session.look()
 
 
-@check("line-over-rows-8x16", "S2", "a line over several rows, up to 200 characters, at 640x480")
+@s2_check("line-over-rows-8x16", "a line over several rows, up to 200 characters, at 640x480")
 def line_over_rows_8x16(run, evidence):
     """The smallest screen, where a row is only 71 cells wide."""
     line_over_rows(run, evidence, "8x16")
 
 
-@check("line-over-rows-12x24", "S2", "the same at 1280x800")
+@s2_check("line-over-rows-12x24", "the same at 1280x800")
 def line_over_rows_12x24(run, evidence):
     """The emulator's usual screen."""
     line_over_rows(run, evidence, "12x24")
 
 
-@check("line-over-rows-16x32", "S2", "the same at 1920x1080")
+@s2_check("line-over-rows-16x32", "the same at 1920x1080")
 def line_over_rows_16x32(run, evidence):
     """A common laptop screen."""
     line_over_rows(run, evidence, "16x32")
 
 
-@check("line-over-rows-32x64", "S2", "the same at 3200x1900")
+@s2_check("line-over-rows-32x64", "the same at 3200x1900")
 def line_over_rows_32x64(run, evidence):
     """A large screen, where drawing takes longest."""
     line_over_rows(run, evidence, "32x64")
@@ -478,7 +530,7 @@ def takes_no_words(name):
     return line((name, TYPED), " takes no extra words. Type ", (name, TYPED), " on its own.")
 
 
-@check("mistakes", "S2", "unknown commands and extra words are named, and nothing runs")
+@s2_check("mistakes", "unknown commands and extra words are named, and nothing runs")
 def mistakes(run, evidence):
     """The first part is the chosen picture `answer-mistakes.png`. Then each of the ten commands
     that take no words is given one."""
@@ -524,7 +576,7 @@ def mistakes(run, evidence):
         session.keep("still-here")
 
 
-@check("spaces-and-empty-lines", "S2", "spaces around a command and empty lines change nothing")
+@s2_check("spaces-and-empty-lines", "spaces around a command and empty lines change nothing")
 def spaces_and_empty_lines(run, evidence):
     """An empty line, or one of only spaces, keeps its number and adds nothing to the history."""
     with run.start(evidence) as pc:
@@ -577,7 +629,7 @@ KEYS_WITHOUT_MEANING += [
 """Keys, and keys held together, that must change nothing."""
 
 
-@check("other-keys", "S2", "every other key and all Ctrl combinations change nothing")
+@s2_check("other-keys", "every other key and all Ctrl combinations change nothing")
 def other_keys(run, evidence):
     """Presses each on a line that has something to lose, with an earlier command to bring back.
     After each, one character is typed: once it shows alone, the key before it did nothing."""

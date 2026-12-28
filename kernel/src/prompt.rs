@@ -50,7 +50,9 @@ fn read_line(screen: &mut TextScreen, history: &History, decoder: &mut KeyDecode
         match decoder.decode(keyboard::wait_for_code()) {
             Some(Key::Character(character)) => line.add(character),
             Some(Key::Backspace) => line.remove_last(),
-            // At either end of the history the line stays as it is.
+            // The arrows bring a copy: changing it leaves the history as it is. The next arrow
+            // replaces it, and what was changed is lost, like any line that was not run. At
+            // either end of the history the line stays as it is.
             Some(Key::Up) => line = walk.older().unwrap_or(line),
             Some(Key::Down) => line = walk.newer().unwrap_or(line),
             Some(Key::Enter) => break,

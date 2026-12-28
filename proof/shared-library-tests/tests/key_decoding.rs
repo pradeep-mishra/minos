@@ -120,3 +120,39 @@ fn keys_pressed_with_ctrl_or_alt_do_nothing() {
         assert_eq!(typed(&right_one), "a");
     }
 }
+
+#[test]
+fn letting_go_of_one_ctrl_or_alt_leaves_the_other() {
+    for held in [CTRL, ALT] {
+        let (left, right) = ([held], [EXTENDED, held]);
+        let (left_released, right_released) = ([held | RELEASED], [EXTENDED, held | RELEASED]);
+        for (first_released, second_released) in [
+            (&left_released[..], &right_released[..]),
+            (&right_released[..], &left_released[..]),
+        ] {
+            let codes = [
+                &left[..],
+                &right,
+                first_released,
+                &[A],
+                second_released,
+                &[ONE],
+            ];
+            assert_eq!(typed(&codes.concat()), "1", "{held:#x}");
+        }
+    }
+}
+
+#[test]
+fn shift_and_caps_lock_are_noted_while_ctrl_or_alt_is_held() {
+    for held in [CTRL, ALT] {
+        let released = held | RELEASED;
+        for shift in [LEFT_SHIFT, RIGHT_SHIFT] {
+            let shift_released = shift | RELEASED;
+            assert_eq!(typed(&[held, shift, A, released, A]), "A");
+            assert_eq!(typed(&[shift, held, shift_released, A, released, A]), "a");
+        }
+        let caps_lock = [held, CAPS_LOCK, CAPS_LOCK | RELEASED, A, released, A, ONE];
+        assert_eq!(typed(&caps_lock), "A1");
+    }
+}

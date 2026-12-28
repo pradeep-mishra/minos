@@ -6,7 +6,7 @@ import time
 
 from checks.s1 import OPENING
 from checks.s2 import CHARACTERS
-from kit.checks import Failure, Stage, check
+from kit.checks import PROGRAMS, Failure, Stage, check
 from kit.emulator import ANSWER_LIMIT, START_LIMIT, key_for
 from kit.screen import FULL_CURSOR, TEXT_COLUMN, TYPED, cell_pixels, grid_for
 from kit.timing import one_set
@@ -25,6 +25,7 @@ PROMPT_ROW = len(OPENING)
     "S2",
     "95 keys, each shown within 0.5 s, the middle 0.2 s or less",
     stage=Stage.KEY_TIMING,
+    reached_by=PROGRAMS + ("README.md", "proof/checks/s1.py", "proof/checks/s2.py"),
 )
 def key_timing(run, evidence):
     """Times each character once, in one emulator."""

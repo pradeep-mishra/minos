@@ -74,8 +74,10 @@ impl KeyDecoder {
 
     /// Takes the next code from the keyboard, in the classic PC numbering ("scan code set 1", which
     /// the keyboard driver always delivers). Gives a key when one goes down or repeats, and nothing
-    /// for a key that comes up, that means nothing to minos, or whose code is not complete yet. No
-    /// key means anything to minos while Ctrl or Alt is held.
+    /// for a key that comes up, that means nothing to minos, or whose code is not complete yet.
+    ///
+    /// While Ctrl or Alt is held it gives nothing at all. Shift and Caps Lock are still noted then,
+    /// so that the next character is right once Ctrl or Alt has been let go.
     pub fn decode(&mut self, code: u8) -> Option<Key> {
         let key = self.understand(code);
         let is_combination = self.ctrl_held.contains(&true) || self.alt_held.contains(&true);

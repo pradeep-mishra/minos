@@ -116,3 +116,17 @@ fn walking_reaches_exactly_the_100_lines_kept() {
     assert_eq!(brought[99].as_deref(), Some("echo 151"));
     assert_eq!(brought[100], None);
 }
+
+#[test]
+fn changing_and_running_a_line_brought_back_leaves_the_original() {
+    let mut history = history_of(&["echo one", "hello", "echo two"]);
+    let mut walk = HistoryWalk::new(&history);
+    walk.older();
+    walk.older();
+    let mut changed = walk.older().expect("there are three lines");
+    changed.remove_last();
+    changed.add('!');
+    history.add(&changed);
+    let lines: Vec<&str> = history.lines().map(|(_, words)| words).collect();
+    assert_eq!(lines, ["echo one", "hello", "echo two", "echo on!"]);
+}
