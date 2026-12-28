@@ -68,27 +68,49 @@ impl Picture {
     }
 
     /// Fills a rectangle with one colour. Whatever falls outside the picture is left out.
-    pub fn fill_rectangle(
-        &self,
-        _left: u32,
-        _top: u32,
-        _width: u32,
-        _height: u32,
-        _colour: Colour,
-    ) {
-        todo!("part B")
+    pub fn fill_rectangle(&self, left: u32, top: u32, width: u32, height: u32, colour: Colour) {
+        let pixel = self.pixel(colour);
+        let right = left.saturating_add(width).min(self.width);
+        let bottom = top.saturating_add(height).min(self.height);
+        for row in top..bottom {
+            for column in left..right {
+                self.set(column, row, pixel);
+            }
+        }
     }
 
     /// Draws one letter with its top left corner at the given pixel, its own colour in front and
     /// `ground` behind. Whatever falls outside the picture is left out.
-    pub fn draw_letter(
-        &self,
-        _left: u32,
-        _top: u32,
-        _letter: Letter,
-        _colour: Colour,
-        _ground: Colour,
-    ) {
-        todo!("part B")
+    pub fn draw_letter(&self, left: u32, top: u32, letter: Letter, colour: Colour, ground: Colour) {
+        let (front, behind) = (self.pixel(colour), self.pixel(ground));
+        let right = left.saturating_add(letter.size.width).min(self.width);
+        for (row, &shape) in (top..self.height).zip(letter.rows) {
+            let mut bits = shape;
+            for column in left..right {
+                let is_drawn = bits & (1 << 31) != 0;
+                self.set(column, row, if is_drawn { front } else { behind });
+                bits <<= 1;
+            }
+        }
+    }
+
+    /// A colour as the number this screen wants for one pixel.
+    fn pixel(&self, Colour { red, green, blue }: Colour) -> u32 {
+        // The first byte is the lowest part of the number: PCs keep numbers lowest byte first.
+        u32::from_le_bytes(match self.colour_order {
+            ColourOrder::RedFirst => [red, green, blue, 0],
+            ColourOrder::BlueFirst => [blue, green, red, 0],
+        })
+    }
+
+    /// Sets one pixel. Every drawing goes through here.
+    fn set(&self, column: u32, row: u32, pixel: u32) {
+        debug_assert!(column < self.width && row < self.height);
+        let index = u64::from(row) * u64::from(self.pixels_per_row) + u64::from(column);
+        let address = (self.address + index * size_of::<u32>() as u64) as *mut u32;
+        // SAFETY: the pixel is inside the picture, as all callers stay below its width and height,
+        // and whoever made the picture promised that this memory is writable and used by nobody
+        // else. Volatile tells the compiler that writing matters although nobody reads it back.
+        unsafe { address.write_volatile(pixel) }
     }
 }

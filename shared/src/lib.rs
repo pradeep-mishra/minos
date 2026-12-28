@@ -10,6 +10,7 @@ pub mod calendar;
 pub mod cannot_start;
 pub mod crash_message;
 pub mod device_kinds;
+mod grid;
 pub mod handover;
 pub mod history;
 pub mod kernel_file;
