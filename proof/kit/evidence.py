@@ -14,6 +14,8 @@ class Evidence:
         for old in folder.iterdir():
             old.unlink()
         self.started = time.monotonic()
+        # Pictures are numbered through all emulators a check starts, so none replaces another.
+        self.looks = 0
         self.log = open(folder / "log.txt", "w")
 
     def note(self, what, value):

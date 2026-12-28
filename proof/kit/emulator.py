@@ -62,7 +62,6 @@ class Emulator:
         """Starts it with the given command, as a person in the project's folder would. `folder`
         is a new one for its control files."""
         self.evidence = evidence
-        self.looks = 0
         self.events = []
         self.channel = None
         channel_file = os.path.join(folder, "q")
@@ -229,8 +228,8 @@ class Emulator:
     def save_look(self, name):
         """Keeps the picture of this moment, and the text read from it, as evidence."""
         picture = self.picture()
-        self.looks += 1
-        name = f"{self.looks:02}-{name}"
+        self.evidence.looks += 1
+        name = f"{self.evidence.looks:02}-{name}"
         self.evidence.save(f"{name}.png", picture.to_png())
         try:
             screen = read(picture)
