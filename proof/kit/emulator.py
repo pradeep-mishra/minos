@@ -189,6 +189,11 @@ class Emulator:
             if needs_shift:
                 self.send_key("shift", False)
 
+    def run(self, words):
+        """Types a line and presses Enter."""
+        self.type(words)
+        self.press("ret")
+
     # The screen.
 
     def picture(self):
@@ -277,6 +282,16 @@ class Emulator:
             different = differences(rows, last_seen[0])
             raise Failure(f"The screen is not as expected: {name}.\n{different}") from None
         self.save_look(name)
+
+    def wait_for_printed(self, words, limit):
+        """Waits until the emulator has printed these words, and gives all it printed."""
+        deadline = time.monotonic() + limit
+        while words not in "".join(self.printed):
+            if self.process.poll() is not None or time.monotonic() > deadline:
+                printed = "".join(self.printed)
+                raise Failure(f'"{words}" was never printed. This was:\n{printed}')
+            time.sleep(LOOK_PAUSE)
+        return "".join(self.printed)
 
     def wait_for_end(self, limit):
         """Waits until the emulator ends by itself, and gives its exit code."""
