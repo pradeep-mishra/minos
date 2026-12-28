@@ -1,7 +1,8 @@
 //! Starts an image in the emulator, QEMU. The start settings are here and nowhere else.
 
+use std::env;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::Edition;
@@ -9,7 +10,10 @@ use crate::Edition;
 /// The emulator's program, as Homebrew installs it.
 const EMULATOR: &str = "qemu-system-x86_64";
 
-/// The settings that make the emulated PC, except the image itself.
+/// The UEFI firmware that comes with the emulator, seen from the folder its program is in.
+const FIRMWARE_FILE: &str = "../share/qemu/edk2-x86_64-code.fd";
+
+/// The settings that make the emulated PC, except its two files: the firmware and the image.
 const SETTINGS: &[&str] = &[
     // A modern PC. Without its unused disk controller the firmware does not wait on empty ports.
     "-machine",
@@ -29,9 +33,6 @@ const SETTINGS: &[&str] = &[
     // The PC's clock shows the Mac's local time.
     "-rtc",
     "base=localtime",
-    // The UEFI firmware. QEMU brings the file and finds it by name.
-    "-bios",
-    "edk2-x86_64-code.fd",
     // A USB 3 controller with the stick in it, named as the first thing to start from.
     "-device",
     "qemu-xhci",
@@ -47,15 +48,36 @@ pub fn start(project: &Path, edition: Edition, words: &[String]) -> Result<(), S
     if !image.exists() {
         return Err("There is no image yet. Build it first: cargo run build".to_string());
     }
-    // QEMU ends a setting at a comma, unless the comma is doubled.
-    let image_name = image.display().to_string().replace(',', ",,");
+    let firmware = firmware_file().ok_or(NO_EMULATOR)?;
     let problem = Command::new(EMULATOR)
         .args(SETTINGS)
         .arg("-drive")
-        .arg(format!("if=none,id=stick,format=raw,file={image_name}"))
+        .arg(format!(
+            "if=pflash,format=raw,readonly=on,{}",
+            file_setting(&firmware)
+        ))
+        .arg("-drive")
+        .arg(format!(
+            "if=none,id=stick,format=raw,{}",
+            file_setting(&image)
+        ))
         .args(words)
         .exec();
-    Err(format!(
-        "The emulator could not be started: {problem}.\nInstall it with: brew install qemu"
-    ))
+    Err(format!("The emulator could not be started: {problem}."))
+}
+
+/// What to say when the emulator or its firmware is missing.
+const NO_EMULATOR: &str = "The emulator is not installed. Install it with: brew install qemu";
+
+/// Finds the firmware beside the emulator's program, wherever that is installed.
+fn firmware_file() -> Option<PathBuf> {
+    env::split_paths(&env::var_os("PATH")?)
+        .filter(|folder| folder.join(EMULATOR).exists())
+        .map(|folder| folder.join(FIRMWARE_FILE))
+        .find(|file| file.exists())
+}
+
+/// Names a file the way QEMU wants it. A comma ends a setting there, unless it is doubled.
+fn file_setting(file: &Path) -> String {
+    format!("file={}", file.display().to_string().replace(',', ",,"))
 }

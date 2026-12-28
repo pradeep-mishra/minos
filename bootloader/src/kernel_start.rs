@@ -19,8 +19,8 @@ use crate::kernel_loading;
 use crate::memory_list;
 use crate::screen::Screen;
 
-/// Pages of the kernel's stack: 64 KB.
-const STACK_PAGES: u64 = 16;
+/// Pages of the kernel's stack: 128 KB. The history alone, which starts out there, takes 21.
+const STACK_PAGES: u64 = 32;
 /// Lowest address of the kernel's stack, far above the kernel itself. Nothing leads to the page
 /// below it.
 const STACK_LOWEST_ADDRESS: u64 = 0xffff_ffff_9000_0000;
