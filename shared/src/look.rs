@@ -51,6 +51,21 @@ impl LetterSize {
     pub const fn row_height(self) -> u32 {
         self.height + self.height / 8
     }
+
+    /// Air between the top of a row and the letters in it.
+    pub const fn air_above(self) -> u32 {
+        self.height / 16
+    }
+
+    /// Where the first row starts: half a row below the top of the screen.
+    pub const fn first_row_top(self) -> u32 {
+        self.row_height() / 2
+    }
+
+    /// How thick the line of the hollow cursor is.
+    pub const fn box_line(self) -> u32 {
+        self.width / 4
+    }
 }
 
 /// The font's sizes, largest first: the largest that leaves enough columns and rows is used.
@@ -81,3 +96,7 @@ pub const ROWS_WANTED: u32 = 25;
 pub const TEXT_COLUMN: u32 = 8;
 /// No line of text is wider than this many letters, on any screen.
 pub const WIDEST_TEXT: u32 = 80;
+/// Letters a number in the margin takes, right-aligned from the screen's left edge.
+pub const MARGIN_NUMBER_WIDTH: usize = 5;
+/// The column of the prompt's `>`.
+pub const PROMPT_SIGN_COLUMN: u32 = 6;
