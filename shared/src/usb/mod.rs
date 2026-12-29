@@ -15,7 +15,15 @@
 //! The words in brackets and quotes are the ones of the standard, "xHCI" for short: the
 //! "eXtensible Host Controller Interface", version 1.2. A number such as 4.3 is a section of it.
 
+mod controller_steps;
+mod descriptions;
+mod device_steps;
 pub mod entries;
+mod findings;
+mod messages;
+mod repeating;
+mod reports;
+mod test_screen;
 
 use core::fmt::{self, Display, Formatter};
 
@@ -23,7 +31,11 @@ use crate::key_decoding::Key;
 use crate::key_meeting::KeyCodes;
 use crate::text_screen::TextScreen;
 
+use self::controller_steps::{Around, ControllerSteps};
 use self::entries::PortState;
+use self::findings::Findings;
+use self::reports::Keys;
+use self::test_screen::Drawn;
 
 /// The most USB controllers minos looks at. More are left out.
 pub const MOST_CONTROLLERS: usize = 8;
@@ -31,6 +43,17 @@ pub const MOST_CONTROLLERS: usize = 8;
 pub const MOST_PLACES: usize = 64;
 /// The longest answer a device may give, in bytes.
 pub const LONGEST_ANSWER: usize = 4096;
+
+/// Looking for keyboards holds the prompt up for this long at most.
+const PROMPT_LIMIT: Moment = 2000;
+/// How long the PS/2 keyboard may take to answer.
+const PS2_LIMIT: Moment = 100;
+/// How long nothing must have changed at any port before minos says that there is no keyboard.
+const QUIET_BEFORE_NO_KEYBOARD: Moment = 300;
+/// How long nothing must have changed at any port before the test copy has finished.
+const QUIET_BEFORE_FINISHED: Moment = 2000;
+/// When the test copy finishes, whatever is still to be tried.
+const FINISH_LIMIT: Moment = 30_000;
 
 /// A moment, in thousandths of a second since the 2 seconds for USB began. It is always given in
 /// from outside, never goes back, and is only for waiting: the clock chip alone tells the time.
@@ -349,6 +372,26 @@ impl PortSet {
     pub fn contains(&self, port: u8) -> bool {
         self.0[usize::from(port / 64)] & 1 << (port % 64) != 0
     }
+
+    /// Takes a port out.
+    fn remove(&mut self, port: u8) {
+        self.0[usize::from(port / 64)] &= !(1 << (port % 64));
+    }
+
+    /// Whether nothing is in it.
+    fn is_empty(&self) -> bool {
+        self.first().is_none()
+    }
+
+    /// The lowest port in it.
+    fn first(&self) -> Option<u8> {
+        self.iter().next()
+    }
+
+    /// Its ports, the lowest first.
+    fn iter(&self) -> impl Iterator<Item = u8> {
+        (0..=u8::MAX).filter(|&port| self.contains(port))
+    }
 }
 
 /// A memory guard ("IOMMU"), and what became of it.
@@ -471,17 +514,26 @@ pub enum Message {
     ControllerFailed,
 }
 
-impl Message {
-    /// Prints it, from the start of a row, and ends its last row.
-    pub fn print(self, _screen: &mut TextScreen) {}
-}
-
 /// All that minos knows about USB, and what it does next. The kernel has one, in memory of its own
 /// from the first moment on, so [`UsbDecisions::new`] must stay `const`.
 #[derive(Debug)]
 pub struct UsbDecisions {
-    /// How many controllers there are.
+    /// The steps of each controller, in the order they were found.
+    controllers: [ControllerSteps; MOST_CONTROLLERS],
+    /// How many of them there are.
     controller_count: u8,
+    /// What was found so far.
+    findings: Findings,
+    /// The keys of all USB keyboards.
+    keys: Keys,
+    /// Whether the kernel can hand out memory.
+    memory_is_ready: bool,
+    /// The step tried last.
+    last_step: Option<Step>,
+    /// When the kernel looked after USB last.
+    last_look: Moment,
+    /// What the test copy's screen shows.
+    drawn: Drawn,
 }
 
 impl UsbDecisions {
@@ -492,7 +544,14 @@ impl UsbDecisions {
     )]
     pub const fn new() -> UsbDecisions {
         UsbDecisions {
+            controllers: [ControllerSteps::NOT_USED; MOST_CONTROLLERS],
             controller_count: 0,
+            findings: Findings::new(),
+            keys: Keys::new(),
+            memory_is_ready: false,
+            last_step: None,
+            last_look: 0,
+            drawn: Drawn::NOTHING,
         }
     }
 
@@ -500,82 +559,214 @@ impl UsbDecisions {
 
     /// Adds a controller. The first gets number 1. The USB 3 ones come first. Never more than
     /// [`MOST_CONTROLLERS`] in all.
-    pub fn add_controller(&mut self, _facts: ControllerFacts) {
+    pub fn add_controller(&mut self, facts: ControllerFacts) {
+        let index = usize::from(self.controller_count);
+        let Some(steps) = self.controllers.get_mut(index) else {
+            return;
+        };
         self.controller_count += 1;
+        if facts.is_usb_3 {
+            steps.begin(self.controller_count);
+        }
+        self.findings.add_controller(index, facts);
     }
 
     /// The kernel is about to look at the memory guards.
-    pub fn begin_guards(&mut self) {}
+    pub fn begin_guards(&mut self) {
+        self.last_step = Some(Step {
+            subject: StepSubject::MemoryGuard,
+            words: "switching it off",
+        });
+    }
 
     /// Adds a memory guard, once it is known what became of it.
-    pub fn add_guard(&mut self, _facts: GuardFacts) {}
+    pub fn add_guard(&mut self, facts: GuardFacts) {
+        self.findings.add_guard(facts);
+    }
 
     /// How many guards the PC has besides those that were added, because there were too many.
-    pub fn add_guards_left_out(&mut self, _count: usize) {}
+    pub fn add_guards_left_out(&mut self, count: usize) {
+        self.findings.guards_left_out += count;
+    }
 
-    /// Tells about the PS/2 keyboard. A PC without that part never answers.
-    pub fn tell_ps2(&mut self, _news: Ps2News, _now: Moment) {}
+    /// Tells about the PS/2 keyboard. A PC without that part never answers. By now all guards are
+    /// known.
+    pub fn tell_ps2(&mut self, news: Ps2News, now: Moment) {
+        self.findings.know_all_guards();
+        match news {
+            Ps2News::Asked => {
+                self.findings.ps2.asked = Some(now);
+                self.last_step = Some(Step {
+                    subject: StepSubject::Ps2,
+                    words: "asking the keyboard",
+                });
+            }
+            Ps2News::Answered => self.findings.ps2_answered(),
+        }
+    }
 
     /// The kernel can hand out memory from here on. Until this is called, a controller that has
     /// stopped gets no further order.
-    pub fn memory_is_ready(&mut self) {}
+    pub fn memory_is_ready(&mut self) {
+        self.findings.know_all_guards();
+        self.memory_is_ready = true;
+    }
 
     // The orders.
 
     /// The next order for a controller, if there is one. Also asked while an order is under way,
     /// since its time may be over.
-    pub fn next_order(&mut self, _controller: u8, _now: Moment) -> Option<Order> {
-        None
+    pub fn next_order(&mut self, controller: u8, now: Moment) -> Option<Order> {
+        self.last_look = now;
+        let memory_is_ready = self.memory_is_ready;
+        let (steps, mut around) = self.steps_of(controller, now)?;
+        let step_before = steps.step();
+        let order = steps.next_order(memory_is_ready, &mut around);
+        let step = steps.step();
+        // With several controllers side by side, the one that did something last is shown: if the
+        // PC stops there, it was this.
+        if order.is_some() || step != step_before {
+            self.last_step = Some(step);
+        }
+        order
     }
 
     /// How the order under way ended.
-    pub fn take_answer(&mut self, _controller: u8, _answer: Answer, _now: Moment) {}
+    pub fn take_answer(&mut self, controller: u8, answer: Answer, now: Moment) {
+        if let Some((steps, mut around)) = self.steps_of(controller, now) {
+            steps.take_answer(answer, &mut around);
+        }
+    }
 
     /// Something a controller has to say by itself.
-    pub fn take_news(&mut self, _controller: u8, _news: News, _now: Moment) {}
+    pub fn take_news(&mut self, controller: u8, news: News, now: Moment) {
+        if let Some((steps, mut around)) = self.steps_of(controller, now) {
+            steps.take_news(news, &mut around);
+        }
+    }
+
+    /// The steps of a controller, and what they need from outside.
+    fn steps_of(
+        &mut self,
+        controller: u8,
+        now: Moment,
+    ) -> Option<(&mut ControllerSteps, Around<'_>)> {
+        let index = usize::from(controller).checked_sub(1)?;
+        let steps = self.controllers.get_mut(index)?;
+        let around = Around {
+            now,
+            findings: &mut self.findings,
+            keys: &mut self.keys,
+        };
+        Some((steps, around))
+    }
 
     /// Whether every USB 3 controller has stopped or been cut off, so that none writes to memory
     /// any more.
     pub fn all_have_stopped(&self) -> bool {
-        true
+        self.controllers.iter().all(ControllerSteps::has_stopped)
     }
 
     // The keys.
 
     /// The next key codes from a USB keyboard, repeats of a held key included. All reports that
     /// are there must have been handed over before.
-    pub fn next_key_codes(&mut self, _now: Moment) -> Option<(KeySource, KeyCodes)> {
-        None
+    pub fn next_key_codes(&mut self, now: Moment) -> Option<(KeySource, KeyCodes)> {
+        self.keys.next_codes(now)
     }
 
     /// Tells what minos understood from some codes, of either kind of keyboard.
-    pub fn key_understood(&mut self, _from: KeySource, _codes: KeyCodes, _key: Option<Key>) {}
+    pub fn key_understood(&mut self, from: KeySource, codes: KeyCodes, key: Option<Key>) {
+        match from {
+            KeySource::Ps2 => self.findings.ps2_codes(codes, key),
+            KeySource::Usb { controller, place } => {
+                let port = usize::from(controller)
+                    .checked_sub(1)
+                    .and_then(|index| self.controllers.get(index))
+                    .and_then(|steps| steps.keyboard_port(place));
+                if let Some(port) = port {
+                    self.findings.usb_codes(controller, port, codes, key);
+                }
+            }
+        }
+    }
 
     // The prompt.
 
     /// Whether the prompt may come: all has been tried, or the 2 seconds are over.
-    pub fn may_prompt_come(&mut self, _now: Moment) -> bool {
-        true
+    pub fn may_prompt_come(&mut self, now: Moment) -> bool {
+        if now >= PROMPT_LIMIT {
+            return true;
+        }
+        let has_keyboard =
+            || self.findings.ps2.keyboard.is_some() || self.findings.ready_keyboards() > 0;
+        self.controllers_are_all_tried(now)
+            && (has_keyboard()
+                || self.ps2_is_settled(now) && self.ports_are_quiet(QUIET_BEFORE_NO_KEYBOARD, now))
+    }
+
+    /// Whether everything was tried on every controller.
+    fn controllers_are_all_tried(&self, now: Moment) -> bool {
+        self.memory_is_ready && self.controllers.iter().all(|steps| steps.is_all_tried(now))
+    }
+
+    /// Whether the PS/2 keyboard has answered, or had its time to.
+    fn ps2_is_settled(&self, now: Moment) -> bool {
+        let ps2 = &self.findings.ps2;
+        ps2.keyboard.is_some() || ps2.asked.is_some_and(|asked| now >= asked + PS2_LIMIT)
+    }
+
+    /// Whether nothing has changed at any port for so long. A PC without a USB 3 controller that
+    /// runs has no ports.
+    fn ports_are_quiet(&self, time: Moment, now: Moment) -> bool {
+        self.controllers
+            .iter()
+            .filter(|steps| steps.runs())
+            .all(|steps| now >= steps.last_port_news() + time)
     }
 
     /// The message that belongs on the opening screen, if any.
     pub fn opening_message(&self) -> Option<Message> {
-        None
+        self.findings.message()
     }
 
     // The USB test copy.
 
+    /// Whether everything was tried, so that minos only listens for devices that come late.
+    fn is_all_tried(&self, now: Moment) -> bool {
+        self.controllers_are_all_tried(now) && self.ps2_is_settled(now)
+    }
+
     /// Whether the test copy has finished looking: all is tried and no port has changed for 2
     /// seconds, or the 30 seconds are over.
-    pub fn has_finished(&self, _now: Moment) -> bool {
-        true
+    pub fn has_finished(&self, now: Moment) -> bool {
+        self.findings.is_finished()
+            || now >= FINISH_LIMIT
+            || self.is_all_tried(now) && self.ports_are_quiet(QUIET_BEFORE_FINISHED, now)
     }
 
     /// Draws the test copy's one screen: only what has changed since the last time.
-    pub fn draw(&mut self, _screen: &mut TextScreen, _now: Moment) {}
+    pub fn draw(&mut self, screen: &mut TextScreen, now: Moment) {
+        self.last_look = now;
+        if !self.findings.is_finished() && self.has_finished(now) {
+            self.findings.finish();
+        }
+        let step = if self.findings.is_finished() {
+            None
+        } else if self.is_all_tried(now) {
+            Some(Step {
+                subject: StepSubject::AllPorts,
+                words: "listening for late devices",
+            })
+        } else {
+            self.last_step
+        };
+        self.drawn.draw(screen, &mut self.findings, step);
+    }
 
     /// The step under way, for the crash screen. None once all has been tried.
     pub fn step_under_way(&self) -> Option<Step> {
-        None
+        self.last_step
+            .filter(|_| !self.is_all_tried(self.last_look))
     }
 }
