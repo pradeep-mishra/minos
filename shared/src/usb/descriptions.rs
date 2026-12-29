@@ -109,6 +109,10 @@ pub(super) struct Kinds {
     list: [[u8; 3]; Kinds::MOST],
     /// How many there are.
     count: u8,
+    /// Whether one of the parts is a keyboard minos can read, remembered or not.
+    has_keyboard: bool,
+    /// Whether one of them may be a keyboard that minos cannot read.
+    may_have_keyboard: bool,
 }
 
 impl Kinds {
@@ -118,6 +122,8 @@ impl Kinds {
     pub(super) const NONE: Kinds = Kinds {
         list: [[0; 3]; Kinds::MOST],
         count: 0,
+        has_keyboard: false,
+        may_have_keyboard: false,
     };
 
     /// Those that are known.
@@ -127,19 +133,19 @@ impl Kinds {
 
     /// Whether one of the parts is a keyboard minos can read.
     pub(super) fn has_keyboard(&self) -> bool {
-        self.as_slice().contains(&KEYBOARD)
+        self.has_keyboard
     }
 
     /// Whether one of the parts may be a keyboard that minos cannot read. Of human input only a
     /// mouse is sure to be none.
     pub(super) fn may_have_keyboard(&self) -> bool {
-        self.as_slice()
-            .iter()
-            .any(|kind| kind[0] == HUMAN_INPUT && *kind != MOUSE)
+        self.may_have_keyboard
     }
 
-    /// Adds one, if there is room.
+    /// Adds one, to the list only if there is room.
     fn add(&mut self, kind: [u8; 3]) {
+        self.has_keyboard |= kind == KEYBOARD;
+        self.may_have_keyboard |= kind[0] == HUMAN_INPUT && kind != MOUSE;
         if let Some(room) = self.list.get_mut(usize::from(self.count)) {
             *room = kind;
             self.count += 1;

@@ -1,0 +1,213 @@
+//! What a USB device says about itself, right and wrong: cut short, too long, looping, empty. All
+//! of it is made up here byte by byte as the USB 2.0 standard, 9.6, lays it down, and goes through
+//! minos's steps like the answer of a real device.
+
+mod played_usb;
+
+use played_usb::{Controller, Device, KEYBOARD, MOUSE, Pc, Port, Ps2, STICK, parts};
+use shared::usb::{Order, Speed};
+
+/// The result minos gives a device that describes itself like this, with the row under it.
+fn result_of(description: Vec<u8>, parts: Vec<u8>) -> (String, String, Pc) {
+    let mut device = Device::new(Speed::Full, (0x1234, 0x5678), 8, &[KEYBOARD]);
+    device.description = description;
+    device.parts = parts;
+    let mut pc = Pc::new(vec![Controller::new(vec![Port::with(device)])], Ps2::Silent)
+        .with_screen(1280, 800);
+    pc.run_to_finish();
+    let words = pc.read().words;
+    let row = words
+        .iter()
+        .position(|row| row.get(8..).is_some_and(|row| row.starts_with("1-1 ")))
+        .expect("the device is listed");
+    let result = words[row][54..].to_owned();
+    (result, words[row + 1].trim_start().to_owned(), pc)
+}
+
+/// The description of a good device.
+fn good_description() -> Vec<u8> {
+    Device::new(Speed::Full, (0x1234, 0x5678), 8, &[KEYBOARD]).description
+}
+
+/// Whether minos refuses this description of the parts.
+fn is_refused(parts: Vec<u8>) -> bool {
+    let (result, reason, _) = result_of(good_description(), parts);
+    let senseless = "asking for its parts: an answer that makes no sense";
+    if result.starts_with("Failed, port") {
+        assert!(reason.starts_with(senseless), "{reason}");
+        true
+    } else {
+        false
+    }
+}
+
+/// The key channel minos opens for a device that describes itself like this.
+fn opened(parts: Vec<u8>) -> Option<Order> {
+    let (_, _, pc) = result_of(good_description(), parts);
+    pc.controllers[0]
+        .orders_like(|order| matches!(order, Order::OpenKeyChannel { .. }))
+        .first()
+        .map(|(_, order)| *order)
+}
+
+#[test]
+fn a_description_cut_anywhere_is_refused_or_read_as_far_as_it_makes_sense() {
+    let whole = parts(&[KEYBOARD, MOUSE], 8, 10);
+    // The pieces are 9 bytes for the setup, then for each part 9, 9 and 7. A cut between two of
+    // them leaves whole pieces: what is there is used.
+    let piece_ends = [9, 18, 27, 34, 43, 52, 59];
+    for length in 0..whole.len() {
+        let cut = whole[..length].to_vec();
+        let refused = is_refused(cut);
+        // Up to 27 the channel of the keyboard is missing, up to 9 the keyboard itself.
+        let is_usable = piece_ends.contains(&length) && (length >= 34 || length == 9);
+        assert_eq!(refused, !is_usable, "cut after {length} bytes");
+    }
+    assert!(!is_refused(whole));
+}
+
+#[test]
+fn pieces_of_a_wrong_length_are_refused() {
+    let good = parts(&[KEYBOARD], 8, 10);
+    // Where each piece says its length: the setup, the part, the piece between, the channel.
+    for place in [0, 9, 18, 27] {
+        // 0 and 1 would repeat without end; the others run past the end or are too short.
+        for length in [0, 1, 200, 255] {
+            let mut wrong = good.clone();
+            wrong[place] = length;
+            assert!(is_refused(wrong), "a piece at {place} of {length} bytes");
+        }
+    }
+    let mut short_part = good.clone();
+    short_part.splice(9..18, [5, 4, 0, 0, 1]);
+    assert!(is_refused(short_part));
+    let mut short_channel = good.clone();
+    short_channel.splice(27..34, [4, 5, 0x81, 3]);
+    assert!(is_refused(short_channel));
+}
+
+#[test]
+fn a_head_that_makes_no_sense_is_refused() {
+    let good = parts(&[KEYBOARD], 8, 10);
+    let mut wrong_kind = good.clone();
+    wrong_kind[1] = 1;
+    assert!(is_refused(wrong_kind));
+    for whole in [0_u16, 8] {
+        let mut too_short = good.clone();
+        too_short[2..4].copy_from_slice(&whole.to_le_bytes());
+        assert!(is_refused(too_short), "{whole} bytes in all");
+    }
+    // It says more than there is. What came is whole, so it counts.
+    let mut too_long = good.clone();
+    too_long[2..4].copy_from_slice(&300_u16.to_le_bytes());
+    assert!(!is_refused(too_long));
+}
+
+#[test]
+fn a_description_of_the_device_that_makes_no_sense_is_refused() {
+    let good = good_description();
+    let mut wrong_kind = good.clone();
+    wrong_kind[1] = 2;
+    let mut wrong_length = good.clone();
+    wrong_length[0] = 7;
+    for (description, step) in [
+        (Vec::new(), "asking for its message size"),
+        (good[..7].to_vec(), "asking for its message size"),
+        (wrong_kind, "asking for its message size"),
+        (wrong_length, "asking for its message size"),
+        (good[..8].to_vec(), "asking what it is"),
+        (good[..17].to_vec(), "asking what it is"),
+    ] {
+        let length = description.len();
+        let (result, reason, _) = result_of(description, parts(&[KEYBOARD], 8, 10));
+        assert!(result.starts_with("Failed, port"), "{result}");
+        assert!(
+            reason.starts_with(&format!("{step}: an answer that makes no sense")),
+            "{length} bytes: {reason}"
+        );
+    }
+}
+
+#[test]
+fn a_description_longer_than_minos_reads_counts_as_far_as_it_was_read() {
+    // A camera may describe itself at great length. At most 4 KB of it is asked for.
+    let mut long = parts(&[STICK], 8, 10);
+    while long.len() < 5000 {
+        long.extend([100; 100]);
+    }
+    let length = (long.len() as u16).to_le_bytes();
+    long[2..4].copy_from_slice(&length);
+    let (result, _, pc) = result_of(good_description(), long);
+    assert!(result.starts_with("No keyboard"), "{result}");
+    for (_, order) in &pc.controllers[0].orders {
+        if let Order::Ask { request, .. } = order {
+            assert!(u16::from_le_bytes([request[6], request[7]]) <= 4096);
+        }
+    }
+}
+
+#[test]
+fn only_the_first_form_of_a_part_counts() {
+    // A part of another kind whose second form ("alternate setting") says it is a keyboard.
+    let mut forms = parts(&[MOUSE, KEYBOARD], 8, 10);
+    let second_part = 9 + 25;
+    forms[second_part + 2] = 0;
+    forms[second_part + 3] = 1;
+    let (result, _, _) = result_of(good_description(), forms);
+    assert_eq!(result, "No keyboard");
+}
+
+#[test]
+fn the_channel_for_the_keys_is_found_among_others() {
+    // Before it stands one that leads to the keyboard, and one of another sort.
+    let mut several = parts(&[KEYBOARD], 8, 10);
+    several.splice(
+        27..27,
+        [
+            [7, 5, 0x02, 3, 8, 0, 10],
+            [7, 5, 0x83, 2, 64, 0, 0],
+            [7, 5, 0x80, 3, 8, 0, 10],
+        ]
+        .concat(),
+    );
+    let length = several.len() as u8;
+    several[2] = length;
+    assert!(matches!(
+        opened(several),
+        Some(Order::OpenKeyChannel {
+            channel: 0x81,
+            size: 8,
+            burst: 0,
+            interval: 10,
+            ..
+        })
+    ));
+
+    // The size holds the number of further messages in its bits 11 and 12 (9.6.6).
+    let burst = parts(&[KEYBOARD], 0x1040, 1);
+    assert!(matches!(
+        opened(burst),
+        Some(Order::OpenKeyChannel {
+            size: 64,
+            burst: 2,
+            interval: 1,
+            ..
+        })
+    ));
+
+    // A keyboard whose only channel cannot carry keys is refused, not opened.
+    for size in [0, 0x1840] {
+        assert!(is_refused(parts(&[KEYBOARD], size, 10)), "size {size:#x}");
+    }
+}
+
+#[test]
+fn very_many_parts_are_read_to_the_last() {
+    let mut kinds = vec![[255, 1, 1]; 30];
+    kinds.push(KEYBOARD);
+    let mut many = parts(&kinds, 8, 10);
+    // The numbers of channels end at 15.
+    let last_channel = many.len() - 7;
+    many[last_channel + 2] = 0x81;
+    assert!(opened(many).is_some());
+}
