@@ -1,4 +1,5 @@
-"""S2: how soon a key shows. The rule is fixed in the design, under "How soon a key shows"."""
+"""How soon a key shows: S2 on the PS/2 keyboard, S7 on a USB one. The rule is fixed in the design,
+under "How soon a key shows"."""
 
 import contextlib
 import statistics
@@ -10,11 +11,15 @@ from kit.checks import PROGRAMS, Failure, Stage, check
 from kit.emulator import ANSWER_LIMIT, START_LIMIT, key_for
 from kit.screen import FULL_CURSOR, TEXT_COLUMN, TYPED, cell_pixels, grid_for
 from kit.timing import one_set
+from kit.usb import RunOnUsb
 
 MIDDLE_LIMIT = 0.2
 """The middle of all times may be this many seconds at most."""
 LONGEST_LIMIT = 0.5
 """No key may take more than this many seconds."""
+
+USB_CHARACTERS = "aeimquyz07AEIMQUYZ?+"
+"""The 20 characters timed on a USB keyboard."""
 
 PROMPT_ROW = len(OPENING)
 """The row of the first prompt, where every character is typed."""
@@ -29,6 +34,23 @@ PROMPT_ROW = len(OPENING)
 )
 def key_timing(run, evidence):
     """Times each character once, in one emulator."""
+    time_characters(run, evidence, "key-timing", CHARACTERS)
+
+
+@check(
+    "usb-key-timing",
+    "S7",
+    "20 keys on a USB keyboard, each shown within 0.5 s, the middle 0.2 s or less",
+    stage=Stage.KEY_TIMING,
+    reached_by=PROGRAMS + ("README.md", "proof/checks/s1.py", "proof/checks/s2.py"),
+)
+def usb_key_timing(run, evidence):
+    """The same rule for some characters, half of them with Shift."""
+    time_characters(RunOnUsb(run), evidence, "usb-key-timing", USB_CHARACTERS)
+
+
+def time_characters(run, evidence, name, characters):
+    """Times some characters, and judges the whole set."""
     run.image()  # Built before the Mac is looked at, so that this is not what keeps it busy.
     with contextlib.ExitStack() as at_the_end:
         started = []
@@ -39,7 +61,7 @@ def key_timing(run, evidence):
             if not started:
                 started.append(at_the_end.enter_context(run.start(evidence)))
                 started[0].wait_for_prompt(1, START_LIMIT)
-            character = CHARACTERS[number - 1]
+            character = characters[number - 1]
             return {"character": character, "seconds": time_character(started[0], character)}
 
         def judge_set(results, free):
@@ -47,7 +69,7 @@ def key_timing(run, evidence):
             evidence.save("times.txt", (table(results, free) + "\n").encode())
             judge(results, free)
 
-        one_set(evidence, "key-timing", len(CHARACTERS), measure, judge_set)
+        one_set(evidence, name, len(characters), measure, judge_set)
 
 
 def time_character(pc, character):
