@@ -46,25 +46,20 @@ class Debugger:
         self.channel = socket.socket(socket.AF_UNIX)
         self.channel.settimeout(REPLY_LIMIT)
         self.channel.connect(file)
-        # From here on neither side confirms each line.
-        self.send(b"+")
-        self.expect_ok("QStartNoAckMode")
-        self.send(b"+")
 
     def close(self):
         """Ends the connection. The PC runs on by itself if it was let go."""
         self.channel.close()
 
-    # Lines: `$`, the words, `#` and a sum of all bytes.
-
-    def send(self, line):
-        """Sends some bytes as they are."""
-        self.channel.sendall(line)
+    # Lines: `$`, the words, `#` and a sum of all bytes. A `+` before a line confirms the one of the
+    # other side, but the emulator takes the next line for that as well, and any byte sent while the
+    # PC runs would stop it. So none is ever sent.
 
     def say(self, words):
         """Sends one line."""
         contents = words.encode()
-        self.send(b"$%s#%02x" % (contents, sum(contents) & 0xFF))
+        self.channel.settimeout(REPLY_LIMIT)
+        self.channel.sendall(b"$%s#%02x" % (contents, sum(contents) & 0xFF))
 
     def next_line(self, limit):
         """The next line from the emulator, or none if none comes within so many seconds."""
