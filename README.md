@@ -1,8 +1,16 @@
 # minos
 
-A small operating system that starts from a USB stick and gives you eleven commands to type. It has
-its own bootloader and its own kernel, both written in Rust, and it is made to be read: the comments
-in the code explain how an operating system works.
+**A small operating system, written from scratch in Rust.**
+
+There is no Linux underneath, nor any other system. A PC starts minos straight from a USB stick: its
+own bootloader loads its own kernel, which draws every letter on the screen itself and has its own
+drivers for USB and PS/2 keyboards. Then you have a prompt and eleven commands, which show the
+processor, the memory, the devices inside the PC and more.
+
+If you have ever wondered what happens between switching a PC on and typing the first letter, this
+code is for you. Every source file opens by saying what it is for, and the comments explain the ideas
+in plain words. Ready-made libraries are used only for definitions of the firmware and the hardware,
+and for processor instructions.
 
 <img src="pictures/minos.gif" width="640" alt="minos on a dark red screen. After its opening words, someone types help, which lists the eleven commands, then echo Hello, World!, cpu, memory and devices. Each answer appears right below its command. At the end, reboot restarts the PC. The emulator's firmware shows its own screen for a moment, and then minos is back at its opening screen.">
 
@@ -352,11 +360,6 @@ python3 proof/record.py
 
 This builds minos in a fresh folder, starts it in an emulator without a window, types the commands
 and writes `pictures/minos.gif`.
-
-## The font
-
-minos draws its letters with the Spleen font, version 2.3.0, by Frederic Cambus:
-<https://github.com/fcambus/spleen>.
 
 ## Licence
 

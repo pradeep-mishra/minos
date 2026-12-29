@@ -418,7 +418,7 @@ FONT_LICENCE_SUM = "f33fe8679d5b2abecc4f1313ce6c6bfa58262964de5f7bca146596a73180
 @check(
     "readme",
     "S1",
-    "the README's tools, stick guide, command list and font, and the font's licence files",
+    "the README's tools, stick guide and command list, and the font's licence files",
     stage=Stage.ON_THE_MAC,
     reached_by=("README.md", *FONT_LICENCES),
 )
@@ -476,10 +476,6 @@ def readme(run, evidence):
 
     table = re.findall(r"^\| `(\w+)` \| (.+) \|$", section("Commands"), re.MULTILINE)
     expect_equal("The README's commands", [entry for group in HELP for entry in group], table)
-    font = " ".join(section("The font").split())
-    for phrase in ["Spleen", "Frederic Cambus", "https://github.com/fcambus/spleen"]:
-        if phrase not in font:
-            raise Failure(f'About the font, the README lacks "{phrase}".')
     for name in FONT_LICENCES:
         file = run.project / name
         if not file.is_file():
