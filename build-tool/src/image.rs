@@ -51,8 +51,9 @@ const IS_FOLDER: u8 = 0x10;
 const IS_FILE: u8 = 0x20;
 /// Marks the entry in the first folder that holds the name of the whole file system.
 const IS_VOLUME_NAME: u8 = 0x08;
-/// 1 January 1980, the earliest date FAT can hold. Always the same one, so that building the same
-/// source twice gives the same image.
+/// 1 January 1980, the earliest date FAT can hold. Always the same one, so that the time of the
+/// build does not get into the file system. Two images built from the same source still differ in a
+/// few bytes: the linker writes the time into the bootloader.
 const FILE_DATE: u16 = 1 << 5 | 1;
 
 /// A fixed number that tells this file system from others ("volume ID").
