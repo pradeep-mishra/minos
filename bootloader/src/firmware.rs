@@ -9,6 +9,7 @@ use core::ptr::{null, null_mut};
 
 use shared::cannot_start::CannotStart;
 use uefi_raw::table::boot::{AllocateType, BootServices, MemoryDescriptor, MemoryType, PAGE_SIZE};
+use uefi_raw::table::configuration::ConfigurationTable;
 use uefi_raw::table::system::SystemTable;
 use uefi_raw::{Guid, Handle, Status};
 
@@ -167,6 +168,32 @@ impl Firmware {
             }
         }
         Err(CannotStart::FirmwareRefused)
+    }
+
+    /// Waits for one thousandth of a second, or a little longer. Tells whether the firmware did.
+    pub fn wait_a_millisecond(&self) -> bool {
+        // SAFETY: the call only waits. It takes millionths of a second.
+        unsafe { (self.boot_services().stall)(1000) }.is_success()
+    }
+
+    /// The address of a table the firmware keeps for whoever starts the PC ("configuration
+    /// table"), such as the one that describes its hardware.
+    pub fn table(&self, kind: &Guid) -> Option<u64> {
+        // SAFETY: `new` was given the firmware's real table.
+        let (list, count) = unsafe {
+            let system = &*self.system_table;
+            (
+                system.configuration_table,
+                system.number_of_configuration_table_entries,
+            )
+        };
+        if list.is_null() {
+            return None;
+        }
+        // SAFETY: the firmware says that there are this many entries here.
+        let list: &[ConfigurationTable] = unsafe { core::slice::from_raw_parts(list, count) };
+        let entry = list.iter().find(|entry| entry.vendor_guid == *kind)?;
+        (!entry.vendor_table.is_null()).then_some(entry.vendor_table as u64)
     }
 
     /// Address of the firmware's call that restarts the PC or switches it off (`ResetSystem`).

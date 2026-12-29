@@ -14,7 +14,7 @@ pub const COMMAND: Command = Command {
     run,
 };
 
-/// Says what is about to happen and what to do if it does not, then asks the firmware.
+/// Says what is about to happen and what to do if it does not, then stops USB and asks the firmware.
 fn run(system: &mut System, _words: &str) {
     for line in [
         "Restarting this PC.",
@@ -24,5 +24,5 @@ fn run(system: &mut System, _words: &str) {
         system.screen.print(Ink::Text, line);
         system.screen.end_line();
     }
-    system.firmware.restart()
+    system.restart()
 }

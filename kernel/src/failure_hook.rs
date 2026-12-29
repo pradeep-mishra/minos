@@ -9,10 +9,11 @@
 
 use core::panic::PanicInfo;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering, fence};
 
 use shared::crash_message::{self, CrashCause};
 use shared::handover::Handover;
+use shared::usb::Step;
 use x86_64::instructions::interrupts;
 
 /// Where the bootloader's handover is, which says where the screen's picture memory is. Leads
@@ -21,6 +22,29 @@ static HANDOVER: AtomicPtr<Handover> = AtomicPtr::new(ptr::null_mut());
 
 /// Whether minos has failed already.
 static HAS_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// What the USB test copy is trying on USB. There are two places for it, and a number that says which
+/// one counts: a new step goes to the other place first. So whenever minos fails, one whole step is
+/// there to be read.
+static mut USB_STEPS: [Option<Step>; 2] = [None; 2];
+/// Which of the two counts.
+static USB_STEP_THAT_COUNTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Remembers the step the USB test copy is about to try. Nobody else calls this.
+pub fn remember_usb_step(step: Option<Step>) {
+    let other = 1 - USB_STEP_THAT_COUNTS.load(Ordering::Relaxed);
+    // SAFETY: only the main loop writes here, and a failure reads only the place that counts, which
+    // is not this one. The write is whole before the place counts.
+    unsafe { (&raw mut USB_STEPS[other]).write(step) };
+    USB_STEP_THAT_COUNTS.store(other, Ordering::Release);
+}
+
+/// The step that was being tried when minos failed, if there was one.
+fn usb_step() -> Option<Step> {
+    let place = USB_STEP_THAT_COUNTS.load(Ordering::Acquire);
+    // SAFETY: the place that counts is whole, and nothing is written any more once minos failed.
+    unsafe { (&raw const USB_STEPS[place]).read() }
+}
 
 /// Remembers what a crash needs to draw its message. Called first at startup.
 pub fn prepare(handover: &'static Handover) {
@@ -41,7 +65,7 @@ pub fn stop_with_message(cause: CrashCause) -> ! {
     if let Some(handover) = handover
         && !failed_before
     {
-        crash_message::show(handover.picture, cause, None);
+        crash_message::show(handover.picture, cause, usb_step());
         // The processor gathers what is written to the picture memory before it sends it on. A
         // stopped processor might keep the last of it for ever, so this makes it send everything.
         fence(Ordering::SeqCst);

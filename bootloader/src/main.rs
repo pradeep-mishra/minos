@@ -8,7 +8,9 @@
 #![no_main]
 
 mod address_space;
+mod counter;
 mod firmware;
+mod guards;
 mod kernel_loading;
 mod kernel_start;
 mod memory_list;

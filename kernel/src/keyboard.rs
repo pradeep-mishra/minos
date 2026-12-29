@@ -5,7 +5,7 @@
 //! the keyboard has sent until someone reads it. Look for it as the "8042" or "i8042", after the
 //! chip that once did this. Looking again and again, as minos does, is called "polling".
 
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 use x86_64::instructions::interrupts;
 use x86_64::instructions::port::Port;
@@ -52,7 +52,8 @@ fn write(port: u16, value: u8) -> bool {
 
 /// Prepares the keyboard. A PC without one is noticed after a short count, never waited for.
 ///
-/// Must be called before the timer starts, since both read from the controller.
+/// Must be called before the timer starts, since both read from the controller. Whether there is a
+/// keyboard at all shows later, in [`has_answered`]: nobody waits for that here.
 pub fn prepare() {
     /// Order: tell your settings ("configuration byte").
     const READ_SETTINGS: u8 = 0x20;
@@ -130,6 +131,11 @@ impl Queue {
         }
     }
 
+    /// Whether no code is waiting.
+    fn is_empty(&self) -> bool {
+        self.taken.load(Ordering::Relaxed) == self.added.load(Ordering::Acquire)
+    }
+
     /// Takes the oldest code, if there is one.
     fn take(&self) -> Option<u8> {
         let taken = self.taken.load(Ordering::Relaxed);
@@ -140,6 +146,15 @@ impl Queue {
         self.taken.store(taken + 1, Ordering::Release);
         Some(code)
     }
+}
+
+/// Whether the keyboard itself has said that it understood the order to report its keys.
+static HAS_ANSWERED: AtomicBool = AtomicBool::new(false);
+
+/// Whether there is a keyboard. The controller alone, which many PCs have without one, says nothing
+/// to the order [`prepare`] gives; only a keyboard answers it.
+pub fn has_answered() -> bool {
+    HAS_ANSWERED.load(Ordering::Relaxed)
 }
 
 /// Moves everything the keyboard has sent into the queue. Only the timer calls this.
@@ -155,25 +170,32 @@ pub fn collect_codes() {
             return;
         }
         let code = read_data();
-        if state & FROM_MOUSE == 0 && code != UNDERSTOOD {
+        if state & FROM_MOUSE != 0 {
+            continue;
+        }
+        if code == UNDERSTOOD {
+            HAS_ANSWERED.store(true, Ordering::Relaxed);
+        } else {
             QUEUE.add(code);
         }
     }
 }
 
-/// Gives the next code from the keyboard, oldest first. While there is none, the processor sleeps.
+/// Gives the next code from the keyboard, oldest first, if there is one.
 ///
-/// The codes are the classic PC numbering ("scan code set 1"), as
-/// `shared::key_decoding::KeyDecoder` takes them.
-pub fn wait_for_code() -> u8 {
-    loop {
-        // With interrupts off, no code can arrive between looking and falling asleep, where it
-        // would lie unnoticed until the next tick.
-        interrupts::disable();
-        if let Some(code) = QUEUE.take() {
-            interrupts::enable();
-            return code;
-        }
+/// The codes are the classic PC numbering ("scan code set 1").
+pub fn take_code() -> Option<u8> {
+    QUEUE.take()
+}
+
+/// Lets the processor sleep until the timer wakes it, unless a code is waiting already.
+pub fn sleep_until_next_look() {
+    // With interrupts off, no code can arrive between looking and falling asleep, where it would
+    // lie unnoticed until the next tick.
+    interrupts::disable();
+    if QUEUE.is_empty() {
         interrupts::enable_and_hlt();
+    } else {
+        interrupts::enable();
     }
 }

@@ -119,6 +119,15 @@ impl<'a> AddressSpace<'a> {
         Ok(())
     }
 
+    /// Adds all tables for a stretch of addresses that lead nowhere yet, so that the kernel only has
+    /// to fill in the last entries. Both numbers must be multiples of 2 MB.
+    pub fn leave_empty(&mut self, address: u64, size: u64) -> Result<(), CannotStart> {
+        for start in (address..address + size).step_by(LARGE_PAGE_SIZE as usize) {
+            self.entry(start, false)?;
+        }
+        Ok(())
+    }
+
     /// Finds the entry for an address, in the lowest level or, for a large page, one above it. On
     /// the way down it adds the tables that are not there yet.
     fn entry(&mut self, address: u64, large: bool) -> Result<&mut PageTableEntry, CannotStart> {
