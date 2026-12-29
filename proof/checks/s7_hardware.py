@@ -46,6 +46,8 @@ REACHED_BY = PROGRAMS + ("README.md", "proof/checks/s1.py", "proof/checks/s6.py"
 """Files whose change can turn a check of this file. S1's says what the opening screen shows, S6's
 what a crash does."""
 
+STICKS_PORT = 1
+"""The port of the stick."""
 FIRST = 6
 """The port of the first keyboard a check adds."""
 SECOND = 7
@@ -55,6 +57,9 @@ ASKS_FOR_NUMBER = 9
 """The order for a device number, in the standard's table 6-91."""
 GIVES_ADDRESS = 11
 """The order to give a device its address."""
+NO_ORDER = 0
+"""What the controller's answer names when it says that it gave up on its list of orders. It then
+points at the place where it stopped, which is empty (4.6.1.2)."""
 SETS_SIZE = 13
 """The order to correct the size of a device's messages."""
 
@@ -72,10 +77,10 @@ DEVICE_FAILED = [
 ]
 """The message when a device failed before it said what it is: `opening-usb-device-failed.png`."""
 
-PROMPT_LIMIT = 3.5
+PROMPT_LIMIT = 2.7
 """Seconds from minos's first look at the controller to the prompt that a check allows, for the 2
-seconds minos allows itself. What is over is for the emulator, which is slower than a PC, and for
-taking the picture."""
+seconds minos allows itself. What is over is for taking the picture. Two silent devices, tried three
+times half a second each, would take 3."""
 
 STICK = device_rows("1-1", "46f4:0001", "super", "8.6.80", "No keyboard")
 """The stick's row in the test copy."""
@@ -160,12 +165,17 @@ def usb_refuses_simple_form(run, evidence):
 @check(
     "usb-silent-device",
     "S7",
-    "a silent device: the message, the prompt within the 2 seconds, and the other keyboard types",
+    "silent devices: the message, the prompt within the 2 seconds, and the other keyboard types",
     reached_by=REACHED_BY,
 )
 def usb_silent_device(run, evidence):
-    """The first keyboard never answers the first question about itself."""
-    change = answer_with(SILENT, is_first_question)
+    """The stick and the first keyboard never answer the first question about themselves."""
+
+    def change(controller, asked):
+        """Keeps their answers back."""
+        is_silent = asked.port in (STICKS_PORT, FIRST) and is_first_question(asked)
+        return SILENT if is_silent else None
+
     words = keyboard("one") + keyboard("two") + NO_PS2
     with changed(run, evidence, change, *words) as (pc, listener):
         pc.wait_for_prompt(1, START_LIMIT)
@@ -335,6 +345,37 @@ def usb_photo_silent_orders(run, evidence):
     raw = "command 00000001, status 00000008, PCI 0007 0010"
     change = lambda controller, asked: SILENT if asked.order == ASKS_FOR_NUMBER else None  # noqa: E731
     test_copy_with(run, evidence, change, stick + rows, raw)
+
+
+@check(
+    "usb-order-taken-back",
+    "S7",
+    "test copy: one order hangs and is taken back; after that the controller works as before",
+    reached_by=REACHED_BY,
+)
+def usb_order_taken_back(run, evidence):
+    """Only the very first order for a device number gets no answer."""
+    hung, stopped = [], []
+
+    def change(controller, asked):
+        """Keeps the first answer back, and notes that the controller gave up on its list."""
+        if asked.order == NO_ORDER:
+            stopped.append(asked)
+        if asked.order != ASKS_FOR_NUMBER or hung:
+            return None
+        hung.append(asked)
+        return SILENT
+
+    raw = "command 00000001, status 00000008, PCI 0007 0010"
+    ports = ports_in_use([1, FIRST])
+    controller = controller_rows(1, "00:02.0", "1b36:000d", "Ready, 8 ports", ports, raw)
+    typed = [*NO_DATA, keyboard_row("1-6", 2, "00 00 04 00 00 00 00 00", "a")]
+    start = lambda *words: start_test_copy(run, evidence, *words)  # noqa: E731
+    with changed(run, evidence, change, *keyboard("one"), start=start) as (pc, _):
+        wait_until_finished(pc)
+        press_on(pc, "one", "a")
+        pc.expect("finished", finished_screen(controller, STICK + READY, typed, 1))
+    expect_equal("How often the controller was told to give up on its orders", 1, len(stopped))
 
 
 # Each step on the screen before it is tried.
