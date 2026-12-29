@@ -155,6 +155,15 @@ fn only_the_first_form_of_a_part_counts() {
     forms[second_part + 3] = 1;
     let (result, _, _) = result_of(good_description(), forms);
     assert_eq!(result, "No keyboard");
+
+    // With a true keyboard behind it, that one's channel is opened, not the one of the second form.
+    let mut forms = parts(&[MOUSE, KEYBOARD, KEYBOARD], 8, 10);
+    forms[second_part + 2] = 0;
+    forms[second_part + 3] = 1;
+    assert!(matches!(
+        opened(forms),
+        Some(Order::OpenKeyChannel { channel: 0x83, .. })
+    ));
 }
 
 #[test]

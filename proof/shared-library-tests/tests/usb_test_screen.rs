@@ -180,6 +180,7 @@ fn from_looking_to_finished_and_after_keys() {
             .last()
             .is_none_or(|(_, step)| step != "Port 1-6: asking for its parts")
         {
+            assert!(pc.now < 5000, "that step never came");
             pc.look();
         }
         assert_as_chosen(pc.test_screen(), "usb-test-copy-looking", size);

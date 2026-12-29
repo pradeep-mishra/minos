@@ -1049,6 +1049,7 @@ impl Pc {
     /// Goes on until the prompt may come, and gives the time.
     pub fn run_to_prompt(&mut self) -> Moment {
         while !self.minos.may_prompt_come(self.now) {
+            assert!(self.now < 2000, "no prompt after 2 seconds");
             self.look();
         }
         self.now
@@ -1057,6 +1058,7 @@ impl Pc {
     /// Goes on until the test copy has finished, and gives the time.
     pub fn run_to_finish(&mut self) -> Moment {
         while !self.minos.has_finished(self.now) {
+            assert!(self.now < 30_000, "not finished after 30 seconds");
             self.look();
         }
         self.draw();

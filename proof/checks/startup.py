@@ -205,6 +205,7 @@ class LastRowsBegin:
     at stands there in the colour of the prompt's number. Once all is well, nothing does."""
 
     def __init__(self):
+        """Before the first picture, no step has been seen."""
         self.has_begun = False
 
     def __call__(self, picture):
