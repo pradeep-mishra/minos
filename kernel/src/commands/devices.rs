@@ -23,17 +23,16 @@ fn run(system: &mut System, _words: &str) {
     system.screen.end_line();
     let mut count = 0;
     for Device {
-        bus,
-        slot,
-        function,
+        place,
         maker,
         device,
         kind,
+        ..
     } in pci::devices()
     {
         system.screen.print(
             Ink::Text,
-            format_args!("{bus:02x}:{slot:02x}.{function}   {maker:04x}   {device:04x}    {kind}"),
+            format_args!("{place}   {maker:04x}   {device:04x}    {kind}"),
         );
         system.screen.end_line();
         count += 1;

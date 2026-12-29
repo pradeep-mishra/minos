@@ -5,21 +5,21 @@ use core::arch::asm;
 
 use shared::cannot_start::CannotStart;
 use shared::handover::{
-    Handover, MOST_MEMORY_AREAS, MemoryArea, PAGE_SIZE, TIMER_REGISTERS_ADDRESS,
+    DEVICE_WINDOW_ADDRESS, DEVICE_WINDOW_SIZE, Handover, MOST_MEMORY_AREAS, MemoryArea, PAGE_SIZE,
+    TIMER_REGISTERS_ADDRESS,
 };
 use shared::kernel_file::KernelFile;
-use shared::memory_guard::Guards;
 use shared::text_screen::{Cell, TextScreen};
 use x86_64::instructions::interrupts;
 use x86_64::registers::control::{Cr0, Cr0Flags, Efer, EferFlags};
 use x86_64::registers::model_specific::{ApicBase, Msr};
 
-use crate::Never;
 use crate::address_space::{Access, AddressSpace};
 use crate::firmware::Firmware;
 use crate::kernel_loading;
 use crate::memory_list;
 use crate::screen::Screen;
+use crate::{Never, counter, guards};
 
 /// Pages of the kernel's stack: 32 of 4 KB, so 128 KB. The history alone, which starts out there,
 /// takes 21 KB of that.
@@ -62,6 +62,7 @@ pub fn start(
 
     let timer_registers = ApicBase::read().0.start_address().as_u64();
     layout.map(TIMER_REGISTERS_ADDRESS, timer_registers, 1, Access::Device)?;
+    layout.leave_empty(DEVICE_WINDOW_ADDRESS, DEVICE_WINDOW_SIZE)?;
 
     let text_cell_count = TextScreen::cells_needed(&screen.picture());
     let text_cells_size = text_cell_count * size_of::<Cell>();
@@ -81,6 +82,8 @@ pub fn start(
 
     let handover_pages = size_of::<Handover>().div_ceil(PAGE_SIZE as usize);
     let handover = firmware.take_pages(handover_pages)? as *mut Handover;
+    let counter_steps_per_millisecond = counter::steps_per_millisecond(firmware);
+    let guards = guards::find(firmware);
     let reset_system_address = firmware.reset_system_address();
 
     interrupts::disable();
@@ -101,8 +104,8 @@ pub fn start(
             picture: screen.picture_at(PICTURE_ADDRESS + picture_start),
             text_cells_address,
             text_cell_count,
-            counter_steps_per_millisecond: 0,
-            guards: Guards::default(),
+            counter_steps_per_millisecond,
+            guards,
             reset_system_address,
             stack_lowest_address: STACK_LOWEST_ADDRESS,
             stack_end_address: STACK_LOWEST_ADDRESS + STACK_PAGES * PAGE_SIZE,

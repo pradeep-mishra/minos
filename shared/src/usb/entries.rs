@@ -201,6 +201,8 @@ mod kind {
     pub const CORRECT: u32 = 13 << 10;
     /// Order: end a channel's halt ("Reset Endpoint").
     pub const END_HALT: u32 = 14 << 10;
+    /// Order: stop a channel ("Stop Endpoint").
+    pub const STOP: u32 = 15 << 10;
     /// Order: read a channel's list from another place on ("Set TR Dequeue Pointer").
     pub const READ_ON_FROM: u32 = 16 << 10;
 }
@@ -320,6 +322,16 @@ impl Entry {
             0,
             0,
             kind::END_HALT | for_device(device) | for_channel(channel),
+        ])
+    }
+
+    /// Stops a channel, whatever it is waiting for (6.4.3.8).
+    pub fn stop_channel(device: u8, channel: u8) -> Entry {
+        Entry([
+            0,
+            0,
+            0,
+            kind::STOP | for_device(device) | for_channel(channel),
         ])
     }
 
@@ -478,7 +490,7 @@ impl KeyChannel {
 /// The description of a device's control channel (6.2.3). `size` is the most bytes in one message.
 pub fn control_channel_context(size: u16, list: u64) -> [u32; 5] {
     const BOTH_WAYS: u32 = 4;
-    /// The standard's own advice for control channels (4.14.1.1).
+    /// What the standard asks for on every control channel (6.2.3).
     const USUAL_LENGTH: u16 = 8;
     channel_context(ChannelNumbers {
         kind: BOTH_WAYS,
