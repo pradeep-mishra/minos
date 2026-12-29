@@ -48,7 +48,15 @@ fn enter_and_backspace_repeat_too_but_shift_does_not() {
     hold(&mut pc, 0, &[], 10);
     assert!(hold(&mut pc, 0, &[0x2a], 1000).chars().count() > 10);
     hold(&mut pc, 0, &[], 10);
-    assert_eq!(hold(&mut pc, 2, &[], 3000), "");
+    assert_eq!(hold(&mut pc, 2, &[], 10), "");
+    for _ in 0..100 {
+        pc.now += 20;
+        assert_eq!(
+            pc.minos.next_key_codes(pc.now),
+            None,
+            "Shift goes down once"
+        );
+    }
     // Shift that is held together with a letter types capitals.
     let words = hold(&mut pc, 2, &[A], 1000);
     assert!(words.len() > 10 && words.chars().all(|letter| letter == 'A'));
