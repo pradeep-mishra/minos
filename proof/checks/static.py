@@ -14,6 +14,8 @@ SOURCES = PROGRAMS + ("proof/",)
 
 PC_KERNEL = ["--package", "kernel", "--target", "x86_64-unknown-none"]
 PC_BOOTLOADER = ["--package", "bootloader", "--target", "x86_64-unknown-uefi"]
+EXTRA_EDITIONS = ["crash-test", "usb-test"]
+"""The kernel's features, each of which makes a copy of minos with something more."""
 MAC_PACKAGES = ["shared", "build-tool", "shared-library-tests"]
 
 LIBRARIES = {
@@ -86,7 +88,8 @@ def warnings(run, evidence):
     strict = ["--", "--deny", "warnings"]
     cargo(run, *clippy, *PC_BOOTLOADER, *strict)
     cargo(run, *clippy, *PC_KERNEL, *strict)
-    cargo(run, *clippy, *PC_KERNEL, "--features", "crash-test", *strict)
+    for edition in EXTRA_EDITIONS:
+        cargo(run, *clippy, *PC_KERNEL, "--features", edition, *strict)
     on_the_mac = [word for package in MAC_PACKAGES for word in ("--package", package)]
     cargo(run, *clippy, *on_the_mac, "--all-targets", *strict)
 
@@ -104,11 +107,10 @@ def unused_code(run, evidence):
     there. What it finds unused in every program is used by none.
 
     What only the tests use, or only other unused code, counts as unused."""
-    crash_test = [*PC_KERNEL, "--features", "crash-test"]
+    kernels = [PC_KERNEL, *([*PC_KERNEL, "--features", one] for one in EXTRA_EDITIONS)]
     unused = set.intersection(
         unused_when_built_in(run, "bootloader", PC_BOOTLOADER),
-        unused_when_built_in(run, "kernel", PC_KERNEL),
-        unused_when_built_in(run, "kernel", crash_test),
+        *(unused_when_built_in(run, "kernel", kernel) for kernel in kernels),
     )
     fail_if_any("Offered by the shared library, used by no program:", sorted(unused))
 

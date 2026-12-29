@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from kit.checks import Failure
+from kit.image import SECTOR_SIZE, find_file
 
 REPLY_LIMIT = 30
 """Seconds the emulator may take to reply to a request."""
@@ -46,25 +47,20 @@ class Debugger:
         self.channel = socket.socket(socket.AF_UNIX)
         self.channel.settimeout(REPLY_LIMIT)
         self.channel.connect(file)
-        # From here on neither side confirms each line.
-        self.send(b"+")
-        self.expect_ok("QStartNoAckMode")
-        self.send(b"+")
 
     def close(self):
         """Ends the connection. The PC runs on by itself if it was let go."""
         self.channel.close()
 
-    # Lines: `$`, the words, `#` and a sum of all bytes.
-
-    def send(self, line):
-        """Sends some bytes as they are."""
-        self.channel.sendall(line)
+    # Lines: `$`, the words, `#` and a sum of all bytes. A `+` before a line confirms the one of the
+    # other side, but the emulator takes the next line for that as well, and any byte sent while the
+    # PC runs would stop it. So none is ever sent.
 
     def say(self, words):
         """Sends one line."""
         contents = words.encode()
-        self.send(b"$%s#%02x" % (contents, sum(contents) & 0xFF))
+        self.channel.settimeout(REPLY_LIMIT)
+        self.channel.sendall(b"$%s#%02x" % (contents, sum(contents) & 0xFF))
 
     def next_line(self, limit):
         """The next line from the emulator, or none if none comes within so many seconds."""
@@ -156,6 +152,13 @@ class Debugger:
         if line[:1] not in ("T", "S"):
             raise Failure(f"The debugging channel said {line!r} instead of why the PC stopped.")
         return True
+
+    INSTRUCTION = 0x10
+    """The debugger's number for the register that holds the address of the next instruction."""
+
+    def go_astray(self, address):
+        """Makes the program go on at another address."""
+        self.expect_ok(f"P{self.INSTRUCTION:x}={struct.pack('<Q', address).hex()}")
 
     def let_go(self):
         """Lets the PC run for good: it is not watched any more."""
@@ -333,14 +336,19 @@ class ChangedAnswers:
     each question minos asks to `change`, before minos reads the answer.
 
     `change` is given the controller and the question. It gives the number the answer is to say, or
-    none to leave it alone, and may change more by itself."""
+    none to leave it alone, and may change more by itself. `at_first_look`, if there is one, is
+    called when minos has read the very first register of the controller, before it orders anything.
+    The PC stands still during both."""
 
-    def __init__(self, project, evidence, file, change, index=0):
+    def __init__(self, project, evidence, file, change, at_first_look=None, index=0):
         """Connects to the emulator's debugging channel, whose file `debugging_words` gave."""
+        self.at_first_look = at_first_look
+        self.began = None
         self.evidence = evidence
         self.change = change
         self.is_over = False
         self.problem = None
+        self.stood_still = 0
         self.debugger = Debugger(file)
         self.controller = Controller(self.debugger, project, index)
         self.listener = threading.Thread(target=self.listen, daemon=True)
@@ -365,22 +373,31 @@ class ChangedAnswers:
             self.debugger.go_on()
             if not self.has_stopped():
                 return
+            self.began = time.monotonic()
             self.debugger.forget_watch(*first_register)
+            if self.at_first_look is not None:
+                self.at_first_look()
             controller.find_registers()
             controller.watch_bells()
             self.debugger.go_on()
             while self.has_stopped():
+                stopped = time.monotonic()
                 for question in controller.unread_answers():
                     code = self.change(controller, question)
                     if code is not None:
                         controller.change_answer(question, code)
                     words = f"port {question.port}: {question.step}"
                     self.evidence.note("asked", words + ("" if code is None else f" -> {code}"))
+                self.stood_still += time.monotonic() - stopped
                 self.debugger.go_on()
         except ConnectionError:
             pass  # The emulator has ended, and with it what there was to hear.
         except Exception as problem:  # Told to the check itself when it ends.
             self.problem = problem
+
+    def time_since_first_look(self):
+        """Seconds the PC has run since minos first looked at the controller."""
+        return time.monotonic() - self.began - self.stood_still
 
     def has_stopped(self):
         """Waits for the next bell. Says no once nobody needs to know any more."""
@@ -394,14 +411,18 @@ class ChangedAnswers:
 
 GUARD = 0xFED90000
 """Where the emulator's memory guard has its registers."""
+KERNEL = b"KERNEL  ELF"
+"""The kernel's file, as its folder entry in the image names it."""
 KERNEL_ENTRY = 24
-"""Where the kernel's file says at which address it begins, a number of 8 bytes."""
+"""Where that file says at which address the kernel begins, a number of 8 bytes."""
 
 
-def switch_guard_on(debugger, kernel_file):
+def switch_guard_on(debugger, image):
     """Lets a PC that has not started yet run up to the kernel's first instruction, and switches its
-    memory guard on there, with an empty table: no device reaches any memory. Then lets it go."""
-    entry = struct.unpack_from("<Q", kernel_file.read_bytes(), KERNEL_ENTRY)[0]
+    memory guard on there, with an empty table: no device reaches any memory. Then lets it go.
+    `image` is what the PC starts from."""
+    kernel = find_file(image, KERNEL).first_sector * SECTOR_SIZE
+    entry = struct.unpack_from("<Q", image.read_bytes(), kernel + KERNEL_ENTRY)[0]
     debugger.stop_at(entry)
     debugger.go_on()
     if not debugger.wait_for_stop(REPLY_LIMIT):
