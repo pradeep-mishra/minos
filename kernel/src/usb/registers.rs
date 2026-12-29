@@ -4,14 +4,12 @@
 //! There are four groups of them. The first says what the controller can do and where the other
 //! three begin: the ones that steer it ("operational"), the ones that belong to its list of news
 //! ("runtime"), and one for each device, which tells the controller that there is new work
-//! ("doorbells"). The numbers in brackets are sections of the standard, "xHCI 1.2".
+//! ("doorbells"). What the numbers in them mean is in `shared::usb::register_values`. The numbers in brackets are sections of the standard, "xHCI 1.2".
 
 use shared::usb::entries::PortState;
+use shared::usb::register_values::{self as values, NOBODY};
 
 use crate::device_window::CONTROLLER_SIZE;
-
-/// What every register reads when nobody answers there.
-pub const NOBODY: u32 = u32::MAX;
 
 /// Registers of the first group, by their place (5.3).
 pub mod ability {
@@ -60,28 +58,6 @@ pub enum News {
     ReadUpTo = 0x38,
 }
 
-/// Bits of the register that takes orders (5.4.1).
-pub mod command {
-    /// Run ("R/S").
-    pub const RUN: u32 = 1 << 0;
-    /// Reset yourself ("HCRST"). Reads 1 until the reset has ended.
-    pub const RESET: u32 = 1 << 1;
-    /// Interrupt the processor ("INTE"). minos looks by itself instead.
-    pub const INTERRUPT: u32 = 1 << 2;
-}
-
-/// Bits of the register that tells the state (5.4.2).
-pub mod status {
-    /// It has stopped ("HCH").
-    pub const STOPPED: u32 = 1 << 0;
-    /// It failed while it used the PC's memory ("HSE").
-    pub const MEMORY_FAILED: u32 = 1 << 2;
-    /// It is not ready ("CNR"): until this is over, nothing but this register may be used.
-    pub const NOT_READY: u32 = 1 << 11;
-    /// It failed inside ("HCE").
-    pub const FAILED: u32 = 1 << 12;
-}
-
 /// The way to the registers of one controller.
 #[derive(Clone, Copy)]
 pub struct Registers {
@@ -117,10 +93,9 @@ impl Registers {
         if first == NOBODY {
             return Err(NoWay::Silent);
         }
-        // The lowest bits of the last two mean nothing yet.
-        let steering = u64::from(first & 0xff);
-        let runtime = u64::from(read(base + ability::RUNTIME) & !0x1f);
-        let doorbells = u64::from(read(base + ability::DOORBELLS) & !0b11);
+        let steering = values::steering_start(first);
+        let runtime = values::runtime_start(read(base + ability::RUNTIME));
+        let doorbells = values::doorbells_start(read(base + ability::DOORBELLS));
         let fits = steering + STEERING_SIZE <= CONTROLLER_SIZE
             && runtime + RUNTIME_SIZE <= CONTROLLER_SIZE
             && doorbells + DOORBELLS_SIZE <= CONTROLLER_SIZE;
@@ -188,32 +163,18 @@ impl Registers {
 
     /// How many ports there are.
     pub fn port_count(&self) -> u8 {
-        (self.ability(ability::COUNTS) >> 24) as u8
+        values::port_count(self.ability(ability::COUNTS))
     }
 
-    // The further abilities, a chain of small tables behind the registers (7).
-
-    /// Finds the places of all tables of one kind.
+    /// Finds all tables of one kind among the controller's further abilities (7).
     pub fn further_abilities(&self, kind: u8) -> impl Iterator<Item = FurtherAbility> {
-        /// More tables than any controller has, so that a chain without end does no harm.
-        const MOST: usize = 256;
-
         let all = *self;
-        // The chain gives distances in steps of 4 bytes. The first counts from the base, each
-        // other from the table before it, and 0 ends the chain.
-        let first = u64::from(self.ability(ability::KINDS) >> 16) * 4;
-        let step = move |place: u64, distance: u64| {
-            let next = place + distance;
-            (distance != 0 && next + FurtherAbility::SIZE <= CONTROLLER_SIZE).then_some(next)
-        };
-        core::iter::successors(step(0, first), move |&place| {
-            let distance = all.ability(place) >> 8 & 0xff;
-            step(place, u64::from(distance) * 4)
-        })
-        .take(MOST)
-        .filter(move |&place| all.ability(place) as u8 == kind)
-        .map(move |place| FurtherAbility {
-            address: all.base + place,
+        let ways = all.ability(ability::KINDS);
+        let read = move |place| all.ability(place);
+        values::further_abilities(ways, CONTROLLER_SIZE, kind, read).map(move |place| {
+            FurtherAbility {
+                address: all.base + place,
+            }
         })
     }
 }
@@ -231,9 +192,6 @@ pub struct FurtherAbility {
 }
 
 impl FurtherAbility {
-    /// Bytes minos reads of one.
-    const SIZE: u64 = 0x10;
-
     /// Reads one of its registers, by its number from 0.
     pub fn read(&self, number: u64) -> u32 {
         read(self.address + number * 4)

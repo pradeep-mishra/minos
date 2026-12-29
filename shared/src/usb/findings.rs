@@ -262,7 +262,7 @@ pub(super) struct Findings {
     devices: [Devices; MOST_CONTROLLERS],
     /// The memory guards.
     guards: [Option<GuardFacts>; MOST_GUARDS],
-    /// How many more guards there are.
+    /// How many more guards there are, which minos has not looked at.
     pub(super) guards_left_out: usize,
     /// Whether all guards are known.
     pub(super) are_guards_known: bool,
@@ -377,9 +377,12 @@ impl Findings {
         self.has_changed = true;
     }
 
-    /// It is known what became of a guard.
+    /// Something is known about a guard. It takes the place of what was known about it before.
     pub(super) fn add_guard(&mut self, facts: GuardFacts) {
-        match self.guards.iter_mut().find(|guard| guard.is_none()) {
+        let is_its_place = |guard: &&mut Option<GuardFacts>| {
+            guard.is_none_or(|known| known.address == facts.address)
+        };
+        match self.guards.iter_mut().find(is_its_place) {
             Some(room) => *room = Some(facts),
             None => self.guards_left_out += 1,
         }

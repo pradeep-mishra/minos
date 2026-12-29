@@ -21,6 +21,7 @@ mod device_steps;
 pub mod entries;
 mod findings;
 mod messages;
+pub mod register_values;
 mod repeating;
 mod reports;
 mod test_screen;
@@ -427,6 +428,8 @@ impl Display for GuardState {
 /// What became of a memory guard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuardResult {
+    /// It is on, and minos is about to switch it off.
+    AboutToBeSwitchedOff,
     /// It was off already.
     Off,
     /// It was on, and minos switched it off.
@@ -579,12 +582,14 @@ impl UsbDecisions {
         });
     }
 
-    /// Adds a memory guard, once it is known what became of it.
+    /// Adds a memory guard. One that has to be switched off is added twice: before that, as
+    /// [`GuardResult::AboutToBeSwitchedOff`], and again once it is known what became of it.
     pub fn add_guard(&mut self, facts: GuardFacts) {
         self.findings.add_guard(facts);
     }
 
-    /// How many guards the PC has besides those that were added, because there were too many.
+    /// How many guards the PC has besides those that were added. minos has not looked at them,
+    /// because there were too many or because they cannot be reached.
     pub fn add_guards_left_out(&mut self, count: usize) {
         self.findings.guards_left_out += count;
     }

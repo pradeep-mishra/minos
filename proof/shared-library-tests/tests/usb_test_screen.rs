@@ -19,7 +19,7 @@ use shared::key_meeting::KeyCodes;
 use shared::text_screen::Ink;
 use shared::usb::{
     ControllerFacts, GuardFacts, GuardResult, GuardState, Message, Order, PciPlace, PortNumber,
-    Speed, Step, StepSubject,
+    Ps2News, Speed, Step, StepSubject, UsbDecisions,
 };
 use shared_library_tests::TestScreen;
 
@@ -594,4 +594,98 @@ fn a_pc_with_many_memory_guards_shows_those_for_usb() {
             "                     fed91000 c0000000/0 Not for USB, left alone",
         ]
     );
+}
+
+/// The rows of the test copy about the memory guards.
+fn guard_rows(minos: &mut UsbDecisions) -> Vec<String> {
+    let test = TestScreen::new(1280, 800);
+    let mut screen = test.text_screen();
+    minos.draw(&mut screen, 1);
+    let words = test.read().words;
+    let rows = words
+        .iter()
+        .skip_while(|row| !row.contains("Memory guard "))
+        .take_while(|row| !row.contains("PS/2"));
+    rows.map(|row| row.get(8..).unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_memory_guard_is_on_the_screen_before_it_is_switched_off() {
+    let mut minos = Box::new(UsbDecisions::new());
+    minos.begin_guards();
+    let guard = |address, result| GuardFacts {
+        address,
+        before: ON,
+        result,
+    };
+    // If the PC stops there, the photo says which guard it was and what state it was in.
+    minos.add_guard(guard(0xfed9_0000, GuardResult::GraphicsOnly));
+    minos.add_guard(guard(0xfed9_1000, GuardResult::AboutToBeSwitchedOff));
+    let graphics = "Memory guard fed90000 c0000000/0 Graphics only, left alone";
+    assert_eq!(
+        guard_rows(&mut minos),
+        [graphics, "             fed91000 c0000000/0"]
+    );
+    // What became of it stands in the same row.
+    minos.add_guard(guard(0xfed9_1000, GuardResult::SwitchedOff));
+    let done = "             fed91000 c0000000/0 Was on, switched off";
+    assert_eq!(guard_rows(&mut minos), [graphics, done]);
+    // One of several is shown at once too, since it is for USB.
+    minos.add_guard(guard(0xfed9_2000, GuardResult::AboutToBeSwitchedOff));
+    let next = "             fed92000 c0000000/0";
+    assert_eq!(
+        guard_rows(&mut minos),
+        [
+            "Memory guard fed91000 c0000000/0 Was on, switched off",
+            next,
+            "             1 more is not for USB."
+        ]
+    );
+}
+
+#[test]
+fn a_memory_guard_nobody_looked_at_is_not_called_one_that_is_not_for_usb() {
+    let guard = |number: u64| GuardFacts {
+        address: 0xfed9_0000 + number * 0x1000,
+        before: ON,
+        result: GuardResult::NotForUsb,
+    };
+    // How many were looked at and how many not, and the last rows about them.
+    let cases: [(u64, usize, &[&str]); 5] = [
+        (0, 1, &["Memory guard 1 was not looked at."]),
+        (0, 2, &["Memory guard 2 were not looked at."]),
+        (
+            1,
+            1,
+            &[
+                "Memory guard fed90000 c0000000/0 Not for USB, left alone",
+                "             1 more was not looked at.",
+            ],
+        ),
+        (
+            8,
+            1,
+            &[
+                "Memory guard 8 more are not for USB.",
+                "             1 more was not looked at.",
+            ],
+        ),
+        (
+            8,
+            3,
+            &[
+                "Memory guard 8 more are not for USB.",
+                "             3 more were not looked at.",
+            ],
+        ),
+    ];
+    for (looked_at, left_out, expected) in cases {
+        let mut minos = Box::new(UsbDecisions::new());
+        minos.begin_guards();
+        (0..looked_at).for_each(|number| minos.add_guard(guard(number)));
+        minos.add_guards_left_out(left_out);
+        minos.tell_ps2(Ps2News::Asked, 1);
+        assert_eq!(guard_rows(&mut minos), expected);
+    }
 }

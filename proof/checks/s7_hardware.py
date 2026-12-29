@@ -26,6 +26,7 @@ from kit.debugging import (
     is_lights,
     is_simple_form,
     switch_guard_on,
+    watch_guards_orders,
 )
 from kit.emulator import START_LIMIT
 from kit.screen import EMPTY_ROW, line, prompt, read
@@ -499,14 +500,19 @@ def drive_image(pc):
 
 
 @contextmanager
-def guarded(run, start, *words):
-    """A PC whose firmware left its memory guard on, so that no device reaches any memory."""
+def guarded(run, start, *words, before_it_runs=None):
+    """A PC whose firmware left its memory guard on, so that no device reaches any memory. As long as
+    it still stands at the kernel's first instruction, `before_it_runs` is given the PC and the
+    debugging channel."""
     more, file = debugging_words(run.new_folder())
     # With `-S` the PC stands still from the start, until it is let go.
     with start(*INTELS_GUARD, *more, "-S", *words) as pc:
         debugger = Debugger(file)
         try:
             switch_guard_on(debugger, drive_image(pc))
+            if before_it_runs is not None:
+                before_it_runs(pc, debugger)
+            debugger.let_go()
         finally:
             debugger.close()
         yield pc
@@ -552,3 +558,29 @@ def usb_photo_guard(run, evidence):
         look(pc, "00000000/0", "Off")
     with guarded(run, start, *keyboard("one")) as pc:
         look(pc, "c0000000/0", "Was on, switched off")
+
+
+@check(
+    "usb-guard-named-in-time",
+    "S7",
+    "test copy: a memory guard's address and state are on the screen before it is switched off",
+    reached_by=REACHED_BY,
+)
+def usb_guard_named_in_time(run, evidence):
+    """Stops the PC at minos's first order to the guard. If it stopped there for good, the photo
+    would have to say which guard it was and how it stood."""
+
+    def look(pc, debugger):
+        """Lets the PC run up to that order, and compares the row."""
+        watch_guards_orders(debugger, run.project)
+        debugger.go_on()
+        if not debugger.wait_for_stop(START_LIMIT):
+            raise Failure("minos gave the memory guard no order.")
+        pc.save_look("at-the-order")
+        screen = read(pc.picture())
+        rows = [row for row in screen.rows if row.words.strip().startswith("Memory guard")]
+        expect_equal("The guard's row", [guard_row(0xFED90000, "c0000000/0", "")], rows)
+
+    start = test_copy(run, evidence)
+    with guarded(run, start, *keyboard("one"), before_it_runs=look) as pc:
+        wait_until_finished(pc)

@@ -1,5 +1,5 @@
-//! The driver for the PCI bus, which connects the devices inside the PC. It asks what is there. The
-//! only thing it ever changes are two settings of a USB controller.
+//! The driver for the PCI bus, which connects the devices inside the PC. It asks what is there. All
+//! it ever changes is two settings of each USB 3 controller.
 //!
 //! Every device has a place, made of a bus, a slot and a function, and describes itself in a small
 //! table. Two ports lead to all these tables: one takes the place, the other gives what is there.
@@ -7,7 +7,7 @@
 //! The slot is officially called "device", and the table the device's "configuration space".
 
 use shared::device_kinds::DeviceKind;
-use shared::usb::PciPlace;
+use shared::usb::{PciPlace, register_values};
 use x86_64::instructions::port::Port;
 
 /// A device found on the bus.
@@ -104,14 +104,6 @@ pub fn is_graphics(place: PciPlace) -> bool {
     device_at(place).is_some_and(|device| device.kind.class == DISPLAY)
 }
 
-/// The two settings a USB controller needs, and minos changes.
-mod setting {
-    /// It answers at the addresses of its registers ("memory space enable").
-    pub const ANSWER: u32 = 1 << 1;
-    /// It may read and write the PC's memory by itself ("bus master enable").
-    pub const REACH_MEMORY: u32 = 1 << 2;
-}
-
 /// The settings of a device and its state.
 pub fn settings_and_state(place: PciPlace) -> (u16, u16) {
     let both = read(place, table::SETTINGS);
@@ -120,21 +112,18 @@ pub fn settings_and_state(place: PciPlace) -> (u16, u16) {
 
 /// Lets a USB controller answer, and reach memory.
 pub fn allow_access(place: PciPlace) {
-    change_settings(place, |settings| {
-        settings | setting::ANSWER | setting::REACH_MEMORY
-    });
+    change_settings(place, register_values::to_allow_access);
 }
 
 /// Takes a USB controller's access to memory away.
 pub fn cut_off_from_memory(place: PciPlace) {
-    change_settings(place, |settings| settings & !setting::REACH_MEMORY);
+    change_settings(place, register_values::to_cut_off);
 }
 
-/// Changes the settings of a device and nothing else. The state beside them is written as zeros:
-/// there a 1 would clear what it says.
+/// Changes the settings of a device and nothing else.
 fn change_settings(place: PciPlace, change: impl Fn(u32) -> u32) {
-    let settings = read(place, table::SETTINGS) & 0xffff;
-    write(place, table::SETTINGS, change(settings) & 0xffff);
+    let settings = read(place, table::SETTINGS);
+    write(place, table::SETTINGS, change(settings));
     // Reading it back makes sure that the device has it before anything else happens.
     read(place, table::SETTINGS);
 }
@@ -191,7 +180,7 @@ fn read(place: PciPlace, offset: u8) -> u32 {
 
 /// Writes four bytes there. Only `change_settings` does.
 fn write(place: PciPlace, offset: u8, value: u32) {
-    // SAFETY: only the two settings above are ever changed, and only for USB controllers.
+    // SAFETY: only two settings are ever changed, and only for USB controllers.
     unsafe {
         Port::new(PLACE_PORT).write(port_value(place, offset));
         Port::new(VALUE_PORT).write(value);

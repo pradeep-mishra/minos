@@ -4,8 +4,10 @@
 
 use shared::usb::Speed;
 use shared::usb::entries::{
-    Data, Entry, Event, KeyChannel, PortState, bytes_that_came, code, context_size,
-    control_channel_context, device_context, device_context_with, speed_number, working_page_count,
+    DEVICE_ITSELF, Data, Entry, Event, KeyChannel, PARTS_OF_NEW_DEVICE, PARTS_TO_CORRECT,
+    PortState, bytes_that_came, code, context_size, control_channel_context, device_context,
+    device_context_with, news_piece, parts_to_open, place_in_input, speed_number,
+    working_page_count,
 };
 
 /// An address that needs both halves.
@@ -103,6 +105,8 @@ fn the_number_of_working_pages_is_put_together_from_its_two_halves() {
     );
     assert_eq!(working_page_count(1 << 21), 32);
     assert_eq!(working_page_count(0b11111 << 27 | 0b11111 << 21), 1023);
+    // A controller of the Legion's kind fills both: 2 below and 1 above.
+    assert_eq!(working_page_count(0x1420_0054), 34);
     // The bit between them says something else.
     assert_eq!(working_page_count(1 << 26 | 0xf), 0);
 }
@@ -312,6 +316,25 @@ fn a_device_names_its_speed_its_port_and_its_last_channel() {
 }
 
 // News: 6.4.2.
+
+#[test]
+fn an_order_says_which_parts_of_a_description_count() {
+    // Bit 0 is the device itself, bit 1 its control channel, bit 3 the channel 0x81 (6.2.5.1).
+    assert_eq!(PARTS_OF_NEW_DEVICE, 0b11);
+    assert_eq!(PARTS_TO_CORRECT, 0b10);
+    assert_eq!(parts_to_open(3), 0b1001);
+    assert_eq!(parts_to_open(31), 1 << 31 | 1);
+    // Before the first part stands one of the same size that holds these bits (6.2.5).
+    assert_eq!(place_in_input(DEVICE_ITSELF, 32), 32);
+    assert_eq!(place_in_input(3, 32), 0x80);
+    assert_eq!(place_in_input(3, 64), 0x100);
+}
+
+#[test]
+fn the_list_of_news_is_told_with_its_length() {
+    // The address in two halves, then how many entries, in 16 bits (6.5).
+    assert_eq!(news_piece(FAR_ADDRESS, 256), [0x2345_6780, 1, 256, 0]);
+}
 
 #[test]
 fn news_is_read() {

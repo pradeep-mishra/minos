@@ -419,6 +419,13 @@ impl Event {
     }
 }
 
+/// Says where a list of news is that is in one piece, and how many entries it has ("event ring
+/// segment table entry", 6.5).
+pub fn news_piece(start: u64, length: u16) -> [u32; 4] {
+    let [low, high] = halves(start);
+    [low, high, length.into(), 0]
+}
+
 /// How many bytes really came: the room there was, less what was left over (4.10.1.1). A controller
 /// that says more was left over than there was room gets 0.
 pub fn bytes_that_came(room: usize, left_over: u32) -> usize {
@@ -426,6 +433,26 @@ pub fn bytes_that_came(room: usize, left_over: u32) -> usize {
 }
 
 // Descriptions of a device.
+
+/// The part of an order's description that is the device itself, not one of its channels.
+pub const DEVICE_ITSELF: u8 = 0;
+
+/// Which parts of an order's description count ("add context flags", 6.2.5.1): a bit for each. Of a
+/// new device it is the device itself and its control channel (4.3.3).
+pub const PARTS_OF_NEW_DEVICE: u32 = 1 << DEVICE_ITSELF | 1 << CONTROL_CHANNEL;
+/// To correct the size of its messages it is the control channel alone (4.6.7).
+pub const PARTS_TO_CORRECT: u32 = 1 << CONTROL_CHANNEL;
+
+/// To open a channel it is that one, and the device itself, whose last channel changes (4.6.6).
+pub fn parts_to_open(channel: u8) -> u32 {
+    1 << DEVICE_ITSELF | 1 << channel
+}
+
+/// Where a part stands in an order's description, in bytes from its start. Before the parts comes
+/// one of the same size that says which of them count (6.2.5).
+pub fn place_in_input(part: u8, context_size: usize) -> usize {
+    (usize::from(part) + 1) * context_size
+}
 
 /// What the controller must know to open a device's key channel, besides where its list is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

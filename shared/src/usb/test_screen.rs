@@ -267,7 +267,8 @@ impl Page<'_> {
         const LABEL: &str = "Memory guard";
 
         let count = findings.guards().count();
-        if count == 0 {
+        let not_looked_at = findings.guards_left_out;
+        if count + not_looked_at == 0 {
             let mut row = self.row();
             row.put(Ink::Quiet, LABEL).at(upper::VALUE);
             if findings.are_guards_known {
@@ -276,17 +277,18 @@ impl Page<'_> {
             return;
         }
 
-        let shows_all = count + findings.guards_left_out <= MOST_SHOWN;
+        let shows_all = count <= MOST_SHOWN;
         let is_for_usb =
             |result| !matches!(result, GuardResult::GraphicsOnly | GuardResult::NotForUsb);
         let mut label = LABEL;
-        let mut not_shown = findings.guards_left_out;
+        let mut not_for_usb = 0;
         for guard in findings.guards() {
             if !shows_all && !is_for_usb(guard.result) {
-                not_shown += 1;
+                not_for_usb += 1;
                 continue;
             }
             let (ink, words) = match guard.result {
+                GuardResult::AboutToBeSwitchedOff => (Ink::Text, ""),
                 GuardResult::Off => (Ink::Text, "Off"),
                 GuardResult::SwitchedOff => (Ink::Text, "Was on, switched off"),
                 GuardResult::StillOn(_) => (Ink::Mark, "On, could not be switched off"),
@@ -307,11 +309,23 @@ impl Page<'_> {
                     .put(Ink::Text, format_args!("now {after}"));
             }
         }
-        if not_shown > 0 {
-            let is = if not_shown == 1 { "is" } else { "are" };
+        if not_for_usb > 0 {
+            let is = if not_for_usb == 1 { "is" } else { "are" };
+            self.row()
+                .put(Ink::Quiet, core::mem::take(&mut label))
+                .at(upper::VALUE)
+                .put(
+                    Ink::Text,
+                    format_args!("{not_for_usb} more {is} not for USB."),
+                );
+        }
+        // Nothing is known about these, not even whether a USB controller stands behind one.
+        if not_looked_at > 0 {
+            let was = if not_looked_at == 1 { "was" } else { "were" };
+            let more = if count == 0 { "" } else { " more" };
             self.row().put(Ink::Quiet, label).at(upper::VALUE).put(
                 Ink::Text,
-                format_args!("{not_shown} more {is} not for USB."),
+                format_args!("{not_looked_at}{more} {was} not looked at."),
             );
         }
     }

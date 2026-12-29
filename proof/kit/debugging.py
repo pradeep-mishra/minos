@@ -439,10 +439,19 @@ KERNEL_ENTRY = 24
 """Where that file says at which address the kernel begins, a number of 8 bytes."""
 
 
+GUARDS_IN_WINDOW = 1024 * 1024
+"""How far behind the registers of the first controller minos reaches those of the first guard."""
+
+
+def watch_guards_orders(debugger, project):
+    """Stops the PC right after minos wrote an order to the first memory guard (11.4.4.1)."""
+    debugger.watch(Controller(debugger, project).base + GUARDS_IN_WINDOW + 0x18, 4)
+
+
 def switch_guard_on(debugger, image):
     """Lets a PC that has not started yet run up to the kernel's first instruction, and switches its
-    memory guard on there, with an empty table: no device reaches any memory. Then lets it go.
-    `image` is what the PC starts from."""
+    memory guard on there, with an empty table: no device reaches any memory. The PC stands still
+    after that. `image` is what it starts from."""
     kernel = find_file(image, KERNEL).first_sector * SECTOR_SIZE
     entry = struct.unpack_from("<Q", image.read_bytes(), kernel + KERNEL_ENTRY)[0]
     debugger.stop_at(entry)
@@ -462,7 +471,6 @@ def switch_guard_on(debugger, image):
     debugger.write(GUARD + 0x20, struct.pack("<Q", table), real=True)
     order(30)  # Take the table.
     order(31)  # Guard.
-    debugger.let_go()
 
 
 def empty_page(debugger):

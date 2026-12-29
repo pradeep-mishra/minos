@@ -12,16 +12,17 @@
 
 use shared::handover::PAGE_SIZE;
 use shared::usb::entries::{
-    self, CONTROL_CHANNEL, Data, Entry, Event, KeyChannel, TURN, code, control_channel_context,
-    device_context, device_context_with,
+    self, CONTROL_CHANNEL, DEVICE_ITSELF, Data, Entry, Event, KeyChannel, TURN, code,
+    control_channel_context, device_context, device_context_with,
 };
+use shared::usb::register_values as values;
 use shared::usb::{
     Answer, ControllerState, LONGEST_ANSWER, MOST_PLACES, News, NotPossible, Order, PciPlace,
     Place, PortSet, UsbDecisions,
 };
 
 use super::lists::{self, LIST_LENGTH, NEWS_LENGTH, NewsList, WorkList};
-use super::registers::{self, NoWay, Registers, Steering, ability, command};
+use super::registers::{self, NoWay, Registers, Steering, ability};
 use super::taking_over;
 use crate::memory::Memory;
 use crate::waiting::Waiting;
@@ -413,24 +414,21 @@ impl Controller {
         let shared = self.shared.as_mut().ok_or(NotPossible::NoMemory)?;
         shared.begin_anew();
 
-        /// Marks an address as the start of a list whose first turn bit is 1 ("RCS").
-        const FIRST_TURN: u64 = TURN as u64;
-        let most_devices = registers.ability(ability::COUNTS) & 0xff;
-        let device_count = most_devices.min(MOST_PLACES as u32);
+        let counts = registers.ability(ability::COUNTS);
+        let device_count = values::device_count(counts, MOST_PLACES);
         registers.write(Steering::DeviceCount, device_count);
         registers.write_address(Steering::DeviceTable, shared.page(page::DEVICE_TABLE));
-        registers.write_address(Steering::OrderList, shared.orders.start() | FIRST_TURN);
+        let orders = values::order_list(shared.orders.start());
+        registers.write_address(Steering::OrderList, orders);
         // The address of the pieces comes last: it makes the list count (4.9.4).
         registers.write_news(registers::News::PieceCount, 1);
-        registers.write_news_address(
-            registers::News::ReadUpTo,
-            shared.page(page::NEWS) | ALL_READ,
-        );
+        let read_up_to = values::news_read_up_to(shared.page(page::NEWS));
+        registers.write_news_address(registers::News::ReadUpTo, read_up_to);
         registers.write_news_address(registers::News::Pieces, shared.page(page::NEWS_PIECES));
 
         // No interrupts: minos looks into the list of news by itself, which 4.2 allows.
         let before = registers.read(Steering::Command);
-        registers.write(Steering::Command, before | command::RUN);
+        registers.write(Steering::Command, values::to_run(before));
         shared.is_started = true;
         self.is_known_broken = false;
 
@@ -485,7 +483,7 @@ impl Controller {
                 let device = shared.device(place)?;
                 let context = control_channel_context(size, device.control.start());
                 let number = device.number;
-                shared.begin_input(1 << CONTROL_CHANNEL);
+                shared.begin_input(entries::PARTS_TO_CORRECT);
                 shared.write_input(CONTROL_CHANNEL, &context);
                 (shared.orders.add(Entry::correct(input, number)), Then::Tell)
             }
@@ -581,16 +579,13 @@ impl Controller {
 
     /// Takes back the order under way.
     fn take_back(&mut self, registers: &Registers, teller: &mut Teller) -> Result<(), NotPossible> {
-        /// Written with the list's address: give up on what you are doing ("CA", 5.4.5).
-        const GIVE_UP: u64 = 1 << 2;
-
         match self.under_way {
             UnderWay::Order { .. } => {
                 // While the list is being worked on, only the order to give up counts. Should it
                 // have come to rest in this very moment, the address counts too, so it is right.
                 let list = self.started()?.orders.start();
-                let value = list | u64::from(TURN) | GIVE_UP;
-                registers.write_address(Steering::OrderList, value);
+                let give_up = values::order_list_to_give_up(list);
+                registers.write_address(Steering::OrderList, give_up);
                 self.under_way = UnderWay::TakingBack;
             }
             UnderWay::Question(Question { place, .. }) => {
@@ -611,8 +606,6 @@ impl Controller {
         /// The most entries to read in one look, so that a device that floods the list cannot hold
         /// minos up.
         const MOST_AT_ONCE: usize = 256;
-        /// Set while the controller works on its list of orders ("CRR", 5.4.5).
-        const WORKING: u32 = 1 << 3;
 
         let Some(registers) = self.registers else {
             return;
@@ -630,7 +623,7 @@ impl Controller {
         }
         // Looked at before the news is read: what the controller wrote before it came to rest is
         // then certain to be in the list.
-        let is_at_rest = registers.read(Steering::OrderList) & WORKING == 0;
+        let is_at_rest = !values::is_working_on_orders(registers.read(Steering::OrderList));
 
         let mut has_read = false;
         for _ in 0..MOST_AT_ONCE {
@@ -671,8 +664,8 @@ impl Controller {
         }
         if has_read && let Some(shared) = &self.shared {
             // Only with something read: the same place must not be written twice (5.5.2.3.3).
-            let up_to = shared.news.next_address();
-            registers.write_news_address(registers::News::ReadUpTo, up_to | ALL_READ);
+            let up_to = values::news_read_up_to(shared.news.next_address());
+            registers.write_news_address(registers::News::ReadUpTo, up_to);
         }
         if matches!(self.under_way, UnderWay::TakingBack) && is_at_rest {
             self.begin_orders_anew(&registers);
@@ -691,7 +684,7 @@ impl Controller {
         self.under_way = UnderWay::Nothing;
         if let Some(shared) = &mut self.shared {
             shared.orders = WorkList::begin(shared.page(page::ORDERS));
-            let list = shared.orders.start() | u64::from(TURN);
+            let list = values::order_list(shared.orders.start());
             registers.write_address(Steering::OrderList, list);
         }
     }
@@ -781,9 +774,6 @@ impl Controller {
     }
 }
 
-/// Written with the place minos has read up to: all is dealt with ("EHB", 5.5.2.3.3).
-const ALL_READ: u64 = 1 << 3;
-
 /// How something in a device's list ended.
 struct Transfer {
     /// The entry's address.
@@ -797,18 +787,14 @@ struct Transfer {
 impl Shared {
     /// Takes the memory a controller needs.
     fn take(registers: &Registers, memory: &mut Memory) -> Result<Shared, NotPossible> {
-        /// The controller understands addresses of 8 bytes ("AC64").
-        const KNOWS_ALL_MEMORY: u32 = 1 << 0;
-        /// It works with pages of 4 KB ("PAGESIZE", 5.4.3), as all real ones do.
-        const ORDINARY_PAGES: u32 = 1 << 0;
         /// Bytes of an address in the array of working pages.
         const ADDRESS_SIZE: usize = 8;
 
-        if registers.read(Steering::PageSizes) & ORDINARY_PAGES == 0 {
+        if !values::has_ordinary_pages(registers.read(Steering::PageSizes)) {
             return Err(NotPossible::Senseless);
         }
         let kinds = registers.ability(ability::KINDS);
-        let knows_all_memory = kinds & KNOWS_ALL_MEMORY != 0;
+        let knows_all_memory = values::knows_all_memory(kinds);
         let working_page_count = entries::working_page_count(registers.ability(ability::MEMORY));
         let array_pages = (working_page_count * ADDRESS_SIZE).div_ceil(PAGE_SIZE as usize);
         let page_count = page::WORKING_PAGES as usize + array_pages + working_page_count;
@@ -842,11 +828,8 @@ impl Shared {
         self.devices.fill(None);
         self.orders = WorkList::begin(self.page(page::ORDERS));
         self.news = NewsList::begin(self.page(page::NEWS));
-        // The list of news is in one piece (6.5).
-        let news = self.page(page::NEWS);
-        let pieces = self.page(page::NEWS_PIECES);
-        lists::write_address(pieces, news);
-        lists::write_numbers(pieces + 8, &[NEWS_LENGTH as u32, 0]);
+        let piece = entries::news_piece(self.page(page::NEWS), NEWS_LENGTH as u16);
+        lists::write_numbers(self.page(page::NEWS_PIECES), &piece);
         // The working pages: the device table's first entry leads to an array, and that to each
         // of them (4.20, 6.6).
         if self.working_page_count > 0 {
@@ -921,7 +904,7 @@ impl Shared {
 
     /// Writes one part: 0 is the device itself, the others are its channels.
     fn write_input(&self, part: u8, numbers: &[u32]) {
-        let place = (usize::from(part) + 1) * self.context_size;
+        let place = entries::place_in_input(part, self.context_size);
         lists::write_numbers(self.page(page::INPUT) + place as u64, numbers);
     }
 
@@ -934,7 +917,7 @@ impl Shared {
         message_size: u16,
     ) -> Result<(), NotPossible> {
         let list = self.device(place)?.control.start();
-        self.begin_input(1 << DEVICE_ITSELF | 1 << CONTROL_CHANNEL);
+        self.begin_input(entries::PARTS_OF_NEW_DEVICE);
         let device = device_context(speed_number, port, CONTROL_CHANNEL);
         self.write_input(DEVICE_ITSELF, &device);
         self.write_input(
@@ -969,7 +952,7 @@ impl Shared {
             waiting: 0,
         });
         let current = lists::read_numbers(device.page(device_page::DESCRIPTION));
-        self.begin_input(1 << DEVICE_ITSELF | 1 << number);
+        self.begin_input(entries::parts_to_open(number));
         self.write_input(DEVICE_ITSELF, &device_context_with(current, number));
         self.write_input(number, &channel.context(list.start(), room));
         Ok(())
@@ -1079,9 +1062,6 @@ impl Shared {
         registers.ring(number, channel);
     }
 }
-
-/// The part of an order's description that is the device itself, not one of its channels.
-const DEVICE_ITSELF: u8 = 0;
 
 impl Device {
     /// The address of one of its pages.

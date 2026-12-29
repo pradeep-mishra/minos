@@ -18,6 +18,7 @@ from kit.picture import Picture
 from kit.project import readme_command
 from kit.screen import EMPTY_ROW, MARK, QUIET, line, prompt, read
 from kit.usb import (
+    LISTEN_LIMIT,
     MORE_PORTS,
     NO_PS2,
     USB_TEST,
@@ -86,6 +87,10 @@ def usb_other_keys(run, evidence):
     s2.other_keys(RunOnUsb(run), evidence)
 
 
+LOOKS_AT_THE_WAIT = 20
+"""How often `usb-held-keys` tries to look in time before it gives up."""
+
+
 @s7_check("usb-held-keys", "a key held on USB waits, repeats 10 to 30 times a second, and stops")
 def usb_held_keys(run, evidence):
     """The emulated USB keyboard says once that the key is down, as a real one does. So minos itself
@@ -96,19 +101,37 @@ def usb_held_keys(run, evidence):
         row = pc.wait_for_prompt(1).rows[-1].words
         return len(row) - len(prompt(1).words)
 
-    with RunOnUsb(run).start(evidence) as pc:
-        session = s2.Session(pc)
+    def letters_early():
+        """Presses the key and holds it. How many letters there are a quarter of a second later, in
+        a PC that stands still for the look. None if the Mac was too busy to stop it in time, or to
+        show the first letter by then: that says nothing about minos."""
         pressed = time.monotonic()
         pc.send_key("m", True)
         time.sleep(max(0, pressed + 0.25 - time.monotonic()))
-        looked, early = time.monotonic() - pressed, length_now()
-        # On a busy Mac the look may come too late to say anything about the wait.
-        if looked < 0.4 and time.monotonic() - pressed < 0.45:
-            expect_equal("Letters after a quarter of a second", 1, early)
-        time.sleep(max(0, pressed + 1 - time.monotonic()))
+        pc.ask("stop")
+        passed = time.monotonic() - pressed
+        letters = length_now()
+        evidence.note("letters early", [f"{passed:.2f} s", letters])
+        pc.ask("cont")
+        return letters if passed < 0.45 and letters > 0 else None
+
+    with RunOnUsb(run).start(evidence) as pc:
+        session = s2.Session(pc)
+        for _ in range(LOOKS_AT_THE_WAIT):
+            early = letters_early()
+            if early is not None:
+                break
+            pc.send_key("m", False)
+            time.sleep(0.5)  # What was on its way when the key came up.
+            for _ in range(length_now()):
+                pc.press("backspace")
+        else:
+            raise Failure("The Mac was too busy to see how long a held key waits. Try again.")
+        expect_equal("Letters after a quarter of a second", 1, early)
+        time.sleep(1)
         first, began = length_now(), time.monotonic()
         if first < 2:
-            raise Failure("The held key did not repeat within a second.")
+            raise Failure("The held key did not repeat within a second and a quarter.")
         time.sleep(2)
         second, ended = length_now(), time.monotonic()
         pc.send_key("m", False)
@@ -316,20 +339,53 @@ def usb_disks_unchanged(run, evidence):
     s1.disks_unchanged(RunOnUsb(run), evidence)
 
 
-@s7_check("usb-memory", "`memory` adds up with two USB keyboards attached")
+MORE_CONTROLLERS = 7
+"""How many USB controllers `usb-memory` adds: with the README's own, as many as minos looks at."""
+MOST_PORTS = 15
+"""The most ports for USB 2 devices the emulator gives a controller."""
+
+
+@s7_check("usb-memory", "`memory` counts what the USB driver takes for each device as used")
 def usb_memory(run, evidence):
-    """What the driver took for itself counts as used."""
-    words = [*keyboard("usb"), *keyboard("two")]
-    with RunOnUsb(run, *words).start(evidence) as pc:
-        pc.wait_for_prompt(1, START_LIMIT)
+    """More than a hundred mice are plugged in while minos runs. The controller must keep a
+    description of each, and lists to talk to it, and these are of whole pages: together more than a
+    megabyte. So `Used` must grow and `Free` shrink by as much. As long as nothing is plugged in,
+    neither may change."""
+    names = [f"more{number}" for number in range(MORE_CONTROLLERS)]
+    words = keyboard("usb")
+    for name in names:
+        words += device("qemu-xhci", id=name, p2=MOST_PORTS, p3=1)
+    prompts = itertools.count(1)
+
+    def amounts():
+        """What `memory` says now: total, used and free."""
+        number = next(prompts)
+        pc.wait_for_prompt(number, START_LIMIT)
         pc.run("memory")
-        rows = pc.wait_for_prompt(2).rows
-        pc.save_look("memory")
-    amounts = [int(number) for row in rows for number in re.findall(r"(\d+) MB", row.words)]
-    evidence.note("total, used and free", amounts)
-    total, used, free = amounts
-    if used <= 0 or used + free != total:
-        raise Failure(f"{used} MB used and {free} MB free are not {total} MB.")
+        rows = pc.wait_for_prompt(number + 1).rows[-5:]
+        found = [int(amount) for row in rows for amount in re.findall(r"(\d+) MB$", row.words)]
+        evidence.note("total, used and free", found)
+        total, used, free = found
+        if used <= 0 or used + free != total:
+            raise Failure(f"{used} MB used and {free} MB free are not {total} MB.")
+        return total, used, free
+
+    with RunOnUsb(run, *words).start(evidence) as pc:
+        before = amounts()
+        time.sleep(1)
+        expect_equal("The amounts while nothing is plugged in", before, amounts())
+        for name in names:
+            for port in range(1, MOST_PORTS + 1):
+                pc.ask("device_add", driver="usb-mouse", bus=f"{name}.0", port=str(port))
+        deadline = time.monotonic() + LISTEN_LIMIT
+        while (after := amounts())[1] == before[1]:
+            if time.monotonic() > deadline:
+                raise Failure("What minos took for a hundred devices does not count as used.")
+            time.sleep(1)
+        pc.save_look("after")
+    grown = after[1] - before[1]
+    expect_equal("The total", before[0], after[0])
+    expect_equal("What became less free", grown, before[2] - after[2])
 
 
 # The USB test copy. Every place, word and colour of its screen.

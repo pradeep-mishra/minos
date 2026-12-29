@@ -47,7 +47,7 @@ pub fn switch_off_for_usb(
     }
     usb.decisions().begin_guards();
     usb.show(screen);
-    // Those minos found but can say nothing about.
+    // Those the PC has but minos cannot look at.
     let mut left_out = guards.found - known.len();
     for (index, guard) in known.iter().enumerate() {
         let task = memory_guard::task(
@@ -62,11 +62,21 @@ pub fn switch_off_for_usb(
         };
         let registers = Registers { base };
         let before = registers.state();
+        let tell = |usb: &mut Usb, result| {
+            usb.decisions().add_guard(GuardFacts {
+                address: guard.address,
+                before,
+                result,
+            });
+        };
         let result = match task {
             Task::LeaveToGraphics => GuardResult::GraphicsOnly,
             Task::LeaveAlone => GuardResult::NotForUsb,
             Task::SwitchOff if !memory_guard::is_on(before) => GuardResult::Off,
             Task::SwitchOff => {
+                // If the PC stops here, its screen says which guard it was and how it stood.
+                tell(usb, GuardResult::AboutToBeSwitchedOff);
+                usb.show(screen);
                 registers.switch_off(waiting);
                 match registers.state() {
                     after if memory_guard::is_on(after) => GuardResult::StillOn(after),
@@ -74,11 +84,7 @@ pub fn switch_off_for_usb(
                 }
             }
         };
-        usb.decisions().add_guard(GuardFacts {
-            address: guard.address,
-            before,
-            result,
-        });
+        tell(usb, result);
     }
     usb.decisions().add_guards_left_out(left_out);
     usb.show(screen);
