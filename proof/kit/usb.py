@@ -66,6 +66,7 @@ class OneKeyboard:
     emulator itself, so a check written for the PS/2 keyboard works with it as it is."""
 
     def __init__(self, pc, name):
+        """`name` is what `keyboard` was given."""
         self.pc = pc
         self.name = name
 
@@ -96,6 +97,7 @@ class RunOnUsb:
     """The run, but every minos it starts has a USB keyboard and is typed on through that one."""
 
     def __init__(self, run, *keyboard_words):
+        """The words, if any, must add a keyboard called `usb`."""
         self.run = run
         self.words = keyboard_words or keyboard("usb")
 
