@@ -7,6 +7,7 @@ PS/2 keyboard, and it would type there. The emulator's hubs all run at 12 Mb/s, 
 translates for slower devices is only tested on the Mac, in the shared library's tests.
 """
 
+import re
 import time
 
 from checks import s2
@@ -16,6 +17,7 @@ from checks.s7_hardware import FIRST, changed
 from kit.checks import PROGRAMS, Failure, check, expect_equal
 from kit.debugging import STALLED, is_lights
 from kit.emulator import START_LIMIT
+from kit.project import readme_command
 from kit.screen import TYPED, prompt
 from kit.usb import (
     NO_PS2,
@@ -44,6 +46,10 @@ REACHED_BY = PROGRAMS + (
     "proof/checks/s7_hardware.py",
 )
 """Files whose change can turn a check of this file. It uses what the other four know."""
+
+
+TRY_HUBS = "### Try a hub, and plugging in while minos runs"
+"""The README's heading over the command for that."""
 
 
 def s8_check(name, covers):
@@ -550,3 +556,42 @@ def usb_photo_hubs(run, evidence):
         plug_in(pc, "later", port="4.1")
         time.sleep(3)
         shows("nothing-is-added", **sent)
+
+
+# The README.
+
+
+@s8_check(
+    "usb-readme-hubs",
+    "the README's way to try a hub and plugging in, order by order, and what it says of both",
+)
+def usb_readme_hubs(run, evidence):
+    """The README's emulator is started with the words it gives, and its orders are given to it as a
+    person would in Terminal. The PC has no PS/2 keyboard here, so every key comes over USB. Without
+    a display of its own, the keyboard plugged in last gets the keys."""
+    file = run.project / "README.md"
+    words = " ".join(file.read_text().split())
+    for phrase in ("into a USB hub", "plugged in while it runs", "It works without a restart."):
+        if phrase not in words:
+            raise Failure(f'The README lacks "{phrase}".')
+    for gone in ("does not work yet", "then switch it off and on again"):
+        if gone in words:
+            raise Failure(f'The README still says "{gone}".')
+    command = readme_command(TRY_HUBS, file)
+    orders = re.findall(r"^\| `(device_\w+ [^`]+)` \|", file.read_text(), re.MULTILINE)
+    expect_equal("The README's orders", 5, len(orders))
+    added = command[command.index("stdio") + 1 :]
+    with run.start(evidence, *NO_PS2, *added) as pc:
+        session = s2.Session(pc)
+        session.type("echo a")
+        session.look()
+        for order in orders:
+            answer = pc.ask("human-monitor-command", **{"command-line": order})
+            expect_equal(f"The emulator's answer to {order}", "", answer)
+            time.sleep(READY_LIMIT)
+            has_keyboard = "hub" not in order
+            if has_keyboard:
+                session.type("b")
+            session.look()
+        session.enter(s2.line("abbb"))
+        session.keep("answered")

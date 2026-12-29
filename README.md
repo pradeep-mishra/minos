@@ -183,21 +183,44 @@ Which USB keyboards work, on a real PC too:
 
 - Those that offer the simple form of data every PC's firmware understands ("boot protocol"), as
   nearly all do.
-- Plugged straight into the PC, on a USB 3 controller, the usual kind since about 2015. A keyboard
-  behind a hub does not work yet.
-- There when minos starts. After you plug one in, switch the PC off and on again.
-- Several at once, and together with a built-in PS/2 keyboard.
+- Plugged into the PC or into a USB hub, with up to five hubs in a row. The PC needs a USB 3
+  controller, the usual kind since about 2015.
+- There when minos starts, or plugged in while it runs: it types within 2 seconds. You can also pull
+  one out at any time. The line you are typing stays as it is.
+- Several at once, and together with a built-in PS/2 keyboard. Caps Lock counts for all of them, and
+  every USB keyboard shows it on its light.
+
+Hubs, plugging in and the light have only been tried in the emulator so far, not on a real PC.
 
 A laptop's own keyboard may be of either kind, USB or PS/2. minos says nothing about keyboards when
 all is well. If something is wrong, one of two messages stands above the first prompt:
 
 | Message | What to do |
 |---|---|
-| `minos found no keyboard it can use.` | Plug a USB keyboard straight into the PC, then switch it off and on again. |
+| `minos found no keyboard it can use.` | Plug a USB keyboard into the PC. It works without a restart. |
 | `minos could not make a USB keyboard ready.` | Switch the PC off and on again. If the message comes back, start the USB test copy, as below, to see why. Other keyboards may still work. |
 
 The second message can also begin with `minos could not make a USB device ready.` or
 `minos could not start a USB controller.` A keyboard may be behind either, and the advice is the same.
+
+### Try a hub, and plugging in while minos runs
+
+```
+cargo run start -monitor stdio -device usb-hub,id=hub,port=2 -device usb-kbd,port=2.1
+```
+
+This PC has a USB hub with a keyboard on it. Type something in minos's window. Then go back to
+Terminal, which now takes orders for the emulator, one after each `(qemu)`:
+
+| Type in Terminal | What it does |
+|---|---|
+| `device_add usb-kbd,id=second,port=3` | Plugs a second keyboard in. What you type in the window now goes to that one. |
+| `device_del second` | Pulls it out. The first one gets your keys again. |
+| `device_del hub` | Pulls the hub out, and its keyboard with it. Your keys go to the PC's PS/2 keyboard. |
+| `device_add usb-hub,id=hub,port=2` | Plugs a hub in again, |
+| `device_add usb-kbd,port=2.1` | and a keyboard into its port 1. |
+
+In between, type in the window, and see that minos goes on where it was.
 
 ## See what minos finds on USB
 
@@ -225,6 +248,7 @@ What stands out on the screen, with a `>` before it, is what failed or where min
 | Result | Meaning |
 |---|---|
 | `Ready as a keyboard` | It types. Its row further down counts what comes from it. |
+| `A hub with 4 ports` | Keyboards can hang on it. `1-2.1` is port 1 of the hub in port `1-2`. |
 | `No keyboard` | Something else, such as the stick. |
 | `May be a keyboard` | It does not offer the simple form of data that minos reads. |
 | `Failed` | The row below names the step and the reason. |

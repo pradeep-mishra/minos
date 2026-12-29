@@ -558,6 +558,8 @@ fn a_hub_that_only_goes_wrong_is_tried_three_times_and_holds_nobody_up() {
         assert_types(&mut pc, &[6], B, "b");
         assert_eq!(hubs_told(&mut pc).len(), 3);
         assert_eq!(pc.controller().numbers_held().len(), 1);
+        let asked = pc.controller().orders_like(asks_for_state).len();
+        assert!(asked <= 3 * 4, "asked {asked} times");
     }
 }
 
@@ -656,4 +658,48 @@ fn many_devices_behind_hubs_are_all_ready_in_time() {
             assert_types(&mut pc, &[1, outer, inner], A, "a");
         }
     }
+}
+
+#[test]
+fn the_steps_of_a_hub_have_words_of_their_own() {
+    let mut pc = pc_of(controller_with(&[(
+        2,
+        Device::hub(Speed::High, vec![None]),
+    )]));
+    pc.run_to_finish();
+    let words = pc.step_words();
+    let of_hub: Vec<&str> = words
+        .iter()
+        .filter_map(|step| step.strip_prefix("Port 1-2: "))
+        .collect();
+    // From where a hub's steps are no longer those of a keyboard, in the words of screens.md.
+    let parts = of_hub
+        .iter()
+        .position(|step| *step == "asking for its parts");
+    assert_eq!(
+        of_hub[parts.expect("it was asked for them") + 1..],
+        [
+            "choosing its setup",
+            "asking for its ports",
+            "switching its ports on"
+        ]
+    );
+}
+
+#[test]
+fn what_is_no_keyboard_makes_room_before_a_hub_does() {
+    let mut devices: Vec<(u8, Device)> = (1..=15)
+        .map(|port| {
+            (
+                port,
+                Device::new(Speed::High, (1, 2), 64, &[played_usb::STICK]),
+            )
+        })
+        .collect();
+    devices.push((16, Device::hub(Speed::High, vec![None])));
+    let mut pc = pc_of(controller_with(&devices)).with_screen(1280, 800);
+    pc.run_to_finish();
+    let words = pc.read().words.join("\n");
+    assert!(words.contains("more devices are left out."), "{words}");
+    assert!(words.contains("A hub with 1 port"), "{words}");
 }

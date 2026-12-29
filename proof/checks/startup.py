@@ -12,7 +12,7 @@ from kit.emulator import START_LIMIT
 from kit.image import find_file
 from kit.screen import COLOURS, GROUND, MARK, Unreadable, prompt, read
 from kit.timing import one_set
-from kit.usb import FINISHED, device, keyboard, start_test_copy, test_copy_image
+from kit.usb import FINISHED, device, hub, keyboard, start_test_copy, test_copy_image
 
 REACHED_BY = PROGRAMS + ("README.md", "proof/checks/s1.py")
 """Files whose change can turn a check of this file. S1's says what the opening screen shows."""
@@ -30,10 +30,12 @@ USB_STARTS = 3
 USB_DEVICES = [
     *keyboard("one"),
     *keyboard("two"),
-    *device("usb-mouse"),
-    *device("usb-tablet"),
+    *hub("hub", "4"),
+    *keyboard("behind", port="4.1"),
+    *device("usb-mouse", port="4.2"),
+    *device("usb-tablet", port="4.3"),
 ]
-"""What is attached then. The emulator adds a hub by itself, since its ports run out."""
+"""What is attached then: two keyboards straight on the PC, and one behind a hub."""
 TEST_COPY_LIMIT = 8
 """Every start of the test copy must take less than this many seconds, up to its last rows. It
 listens for late devices for 2 seconds before they come."""

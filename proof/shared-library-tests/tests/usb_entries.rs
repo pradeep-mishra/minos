@@ -2,13 +2,13 @@
 //! worked out from the tables of the standard ("xHCI 1.2"), not taken from minos. Real controllers
 //! use many of them where the emulator looks away.
 
-use shared::usb::Speed;
 use shared::usb::entries::{
-    DEVICE_ITSELF, Data, Entry, Event, HubsBetween, KeyChannel, PARTS_OF_NEW_DEVICE,
-    PARTS_TO_CORRECT, PortState, bytes_that_came, code, context_size, control_channel_context,
-    device_context, device_context_with, news_piece, parts_to_open, place_in_input, speed_number,
-    working_page_count,
+    DEVICE_ITSELF, Data, Entry, Event, HubsBetween, KeyChannel, PARTS_OF_HUB, PARTS_OF_NEW_DEVICE,
+    PARTS_TO_CORRECT, PortState, Translator, bytes_that_came, code, context_size,
+    control_channel_context, device_context, device_context_with, hub_context, news_piece,
+    parts_to_open, place_in_input, speed_number, working_page_count,
 };
+use shared::usb::{Speed, request_to_forget};
 
 /// An address that needs both halves.
 const FAR_ADDRESS: u64 = 0x0000_0001_2345_6780;
@@ -378,4 +378,52 @@ fn fewer_bytes_than_there_was_room_for() {
         0,
         "more left over than there was room"
     );
+}
+
+#[test]
+fn a_device_behind_hubs_names_the_way_and_the_hub_that_translates() {
+    // Tables 6-4 to 6-6: the way in bits 0 to 19, the speed from bit 20, the last channel from bit
+    // 27; the controller's own port from bit 16; the translating hub, and its port from bit 8.
+    let hubs = HubsBetween {
+        route: 0x0f213,
+        translator: Some(Translator {
+            device: 5,
+            port: 20,
+        }),
+    };
+    assert_eq!(
+        device_context(2, 9, hubs, 1),
+        [1 << 27 | 2 << 20 | 0x0f213, 9 << 16, 20 << 8 | 5, 0]
+    );
+}
+
+#[test]
+fn a_hub_is_told_to_the_controller() {
+    assert_eq!(PARTS_OF_HUB, 1, "only the device itself (4.6.6)");
+    // What the controller holds of a hub behind another one, with its address and state at the end.
+    let current = [3 << 27 | 3 << 20 | 0x21, 9 << 16, 20 << 8 | 5, 2 << 27 | 7];
+    // Bit 26 says that it is one, bits 24 to 31 how many ports, bits 16 and 17 its time to think.
+    // The last number is the controller's own and must be 0 (6.2.2).
+    assert_eq!(
+        hub_context(current, 255, 2),
+        [
+            1 << 26 | 3 << 27 | 3 << 20 | 0x21,
+            255 << 24 | 9 << 16,
+            2 << 16 | 20 << 8 | 5,
+            0
+        ]
+    );
+}
+
+#[test]
+fn a_hub_is_told_which_message_to_forget() {
+    // USB 2.0, 11.24.2.3: the channel in bits 0 to 3, the address from bit 4, the sort from bit 11 (0
+    // for a control channel), and bit 15 for a message to the PC. The address is the last number's
+    // lowest byte (6.2.2 of the controller's standard).
+    let description = [0, 0, 0, 2 << 27 | 7];
+    let forget = |from_device| request_to_forget(description, from_device);
+    assert_eq!(forget(false), [0x23, 8, 0x70, 0x00, 1, 0, 0, 0]);
+    assert_eq!(forget(true), [0x23, 8, 0x70, 0x80, 1, 0, 0, 0]);
+    let highest = request_to_forget([0, 0, 0, 127], false);
+    assert_eq!(highest, [0x23, 8, 0xf0, 0x07, 1, 0, 0, 0]);
 }
