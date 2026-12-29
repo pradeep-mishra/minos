@@ -1,0 +1,488 @@
+//! The one screen of the USB test copy, in every state the design has a picture of, at both sizes.
+//!
+//! What is expected was read once from those pictures, with the font maker's own letters, and is
+//! kept in `chosen_screens/`: first the words, then the colour of each letter. The played PC behind
+//! each screen brings the same devices and the same mishaps about. In the pictures of a guard that
+//! stays on, two things follow the written design instead: the row with the state after the try,
+//! and `late` behind failures that came after the 2 seconds.
+
+mod played_usb;
+
+use std::fs;
+
+use played_usb::{
+    Controller, Device, KEYBOARD, MOUSE, Pc, Port, Ps2, STICK, TABLET, Wrong, controller_with,
+    report,
+};
+use shared::crash_message::{self, CrashCause};
+use shared::key_meeting::KeyCodes;
+use shared::usb::{
+    ControllerFacts, GuardFacts, GuardResult, GuardState, Order, PciPlace, PortNumber, Speed, Step,
+    StepSubject,
+};
+use shared_library_tests::{Reading, TestScreen};
+
+/// The two sizes of the pictures. The bigger ones show a PC like the Legion, with a second
+/// controller and two memory guards.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Size {
+    Small,
+    Large,
+}
+
+const BOTH: [Size; 2] = [Size::Small, Size::Large];
+
+impl Size {
+    fn pixels(self) -> (u32, u32) {
+        match self {
+            Size::Small => (1280, 800),
+            Size::Large => (2560, 1600),
+        }
+    }
+}
+
+/// Compares a screen with its picture.
+fn assert_as_chosen(reading: &Reading, name: &str, size: Size) {
+    let ending = if size == Size::Large {
+        "-2560x1600"
+    } else {
+        ""
+    };
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/chosen_screens");
+    let file = format!("{folder}/{name}{ending}.txt");
+    let chosen = fs::read_to_string(&file).unwrap_or_else(|error| panic!("{file}: {error}"));
+    let (words, colours) = chosen.split_once("---\n").expect("words, then colours");
+    assert_eq!(reading.words.join("\n"), words.trim_end(), "{name}{ending}");
+    assert_eq!(
+        reading.colours.join("\n"),
+        colours.trim_end(),
+        "{name}{ending}, colours"
+    );
+}
+
+// The devices in the pictures.
+
+fn receiver() -> Device {
+    Device::new(Speed::Full, (0x046d, 0xc52b), 8, &[TABLET])
+}
+
+fn card_reader() -> Device {
+    Device::new(Speed::High, (0x0bda, 0x0129), 64, &[[255, 6, 80]])
+}
+
+fn camera() -> Device {
+    let kinds = [[14, 1, 1], [14, 2, 1], [254, 1, 1]];
+    Device::new(Speed::High, (0x30c9, 0x00ac), 64, &kinds)
+}
+
+fn bluetooth() -> Device {
+    let kinds = [[224, 1, 1], [224, 1, 1]];
+    Device::new(Speed::Full, (0x8087, 0x0033), 64, &kinds)
+}
+
+/// The second controller of the bigger pictures, with nothing on it.
+fn empty_controller() -> Controller {
+    Controller::new(vec![Port::empty(); 4])
+}
+
+/// The eight devices of most pictures.
+fn eight_devices() -> Vec<(u8, Device)> {
+    vec![
+        (1, Device::legion_lights()),
+        (3, receiver()),
+        (4, Device::mouse()),
+        (6, Device::legion_keyboard()),
+        (9, card_reader()),
+        (11, camera()),
+        (14, bluetooth()),
+        (19, Device::stick()),
+    ]
+}
+
+/// The state of a guard that is switched on.
+const ON: GuardState = GuardState {
+    status: 0xc000_0000,
+    protects_memory: false,
+};
+
+/// The two guards of the Legion. The first is for graphics only.
+fn two_guards(second: GuardResult) -> Vec<GuardFacts> {
+    let before = if second == GuardResult::Off {
+        GuardState {
+            status: 0,
+            protects_memory: false,
+        }
+    } else {
+        ON
+    };
+    vec![
+        GuardFacts {
+            address: 0xfed9_0000,
+            before: ON,
+            result: GuardResult::GraphicsOnly,
+        },
+        GuardFacts {
+            address: 0xfed9_1000,
+            before,
+            result: second,
+        },
+    ]
+}
+
+/// The PC of a picture: these controllers, and what the bigger pictures have besides.
+fn pc(
+    size: Size,
+    mut controllers: Vec<Controller>,
+    has_second: bool,
+    ps2: Ps2,
+    guard: GuardResult,
+    older: &[ControllerFacts],
+) -> Pc {
+    let guards = match size {
+        Size::Small => Vec::new(),
+        Size::Large => {
+            if has_second {
+                controllers.push(empty_controller());
+            }
+            two_guards(guard)
+        }
+    };
+    let (width, height) = size.pixels();
+    Pc::with_others(controllers, ps2, older, &guards).with_screen(width, height)
+}
+
+/// The PC of most pictures.
+fn usual_pc(size: Size, controller: Controller) -> Pc {
+    pc(
+        size,
+        vec![controller],
+        true,
+        Ps2::Answers(1),
+        GuardResult::SwitchedOff,
+        &[],
+    )
+}
+
+#[test]
+fn from_looking_to_finished_and_after_keys() {
+    for size in BOTH {
+        let mut pc = usual_pc(size, controller_with(&eight_devices()));
+        while pc
+            .steps
+            .last()
+            .is_none_or(|(_, step)| step != "Port 1-6: asking for its parts")
+        {
+            pc.look();
+        }
+        assert_as_chosen(&pc.read(), "usb-test-copy-looking", size);
+
+        pc.run_to_prompt();
+        pc.look();
+        assert_as_chosen(&pc.read(), "usb-test-copy-listening", size);
+        let finished = pc.run_to_finish();
+        assert!(finished < 5000, "it took {finished} ms");
+        assert_as_chosen(&pc.read(), "usb-test-copy-finished", size);
+
+        for _ in 0..3 {
+            pc.controller().send(6, &report(0, &[4]));
+            pc.run_for(50);
+            pc.controller().send(6, &report(0, &[]));
+            pc.run_for(50);
+        }
+        assert_as_chosen(&pc.read(), "usb-test-copy-after-keys", size);
+        pc.round = 100;
+        pc.run_for(5 * 60_000);
+        assert_as_chosen(&pc.read(), "usb-test-copy-after-keys", size);
+    }
+}
+
+#[test]
+fn keys_of_every_sort() {
+    for size in BOTH {
+        let devices = [
+            (1, Device::legion_lights()),
+            (4, Device::mouse()),
+            (6, Device::legion_keyboard()),
+            (19, Device::stick()),
+        ];
+        let mut pc = usual_pc(size, controller_with(&devices));
+        pc.run_to_finish();
+        pc.send_ps2(KeyCodes::extended(0x48));
+        pc.send_ps2(KeyCodes::extended(0xc8));
+        for _ in 0..6 {
+            pc.controller().send(1, &report(0, &[5]));
+            pc.controller().send(1, &report(0, &[]));
+        }
+        // Ctrl and Caps Lock, in the 64 bytes such a keyboard may send. In the picture the key does
+        // not stand in the first place.
+        let mut long = [0; 64];
+        long[0] = 1;
+        long[3] = 0x39;
+        pc.controller().send(1, &long);
+        pc.controller().send(1, &[0; 64]);
+        pc.controller().send(6, &report(0, &[5]));
+        pc.controller().send(6, &report(0, &[]));
+        pc.look();
+        pc.controller().pull_out(6);
+        pc.run_for(10);
+        assert_as_chosen(&pc.read(), "usb-test-copy-keys-of-every-sort", size);
+    }
+}
+
+#[test]
+fn devices_that_failed() {
+    for size in BOTH {
+        let mut devices = eight_devices();
+        devices[2] = (4, receiver());
+        devices.push((12, Device::mouse()));
+        let mut controller = controller_with(&devices);
+        for port in &mut controller.ports {
+            port.comes_back_after = Some(10);
+            port.reset_takes = Some(10);
+        }
+        controller.port(12).comes_back_after = None;
+        controller.goes_wrong(3, Wrong::Code(4), |order| {
+            matches!(order, Order::GiveAddress { port: 4, .. })
+        });
+        // The device in port 6 says what it is, and is silent from then on.
+        let is_place_of_6 = std::cell::Cell::new(None);
+        controller.goes_wrong(3, Wrong::Silence, move |order| match order {
+            Order::GiveAddress { port, place, .. } => {
+                if *port == 6 {
+                    is_place_of_6.set(Some(*place));
+                }
+                false
+            }
+            Order::Ask { place, request } => is_place_of_6.get() == Some(*place) && request[3] == 2,
+            _ => false,
+        });
+        let mut pc = usual_pc(size, controller);
+        pc.run_to_finish();
+        assert_as_chosen(&pc.read(), "usb-test-copy-failed-device", size);
+    }
+}
+
+#[test]
+fn controllers_that_failed() {
+    for size in BOTH {
+        let mut never_resets = controller_with(&eight_devices());
+        never_resets.reset_takes = None;
+        let mut only_one = pc(
+            size,
+            vec![never_resets],
+            false,
+            Ps2::Silent,
+            GuardResult::SwitchedOff,
+            &[],
+        );
+        only_one.run_to_finish();
+        assert_as_chosen(&only_one.read(), "usb-test-copy-failed-controller", size);
+
+        let devices = [
+            (1, Device::legion_lights()),
+            (6, Device::legion_keyboard()),
+            (11, camera()),
+            (14, bluetooth()),
+            (19, Device::stick()),
+        ];
+        let mut never_starts = empty_controller();
+        never_starts.starts_after = None;
+        let mut one_of_two = pc(
+            size,
+            vec![controller_with(&devices), never_starts],
+            false,
+            Ps2::Answers(1),
+            GuardResult::SwitchedOff,
+            &[],
+        );
+        one_of_two.run_to_finish();
+        assert_as_chosen(
+            &one_of_two.read(),
+            "usb-test-copy-one-failed-controller",
+            size,
+        );
+    }
+}
+
+#[test]
+fn a_guard_that_stays_on_and_a_controller_that_answers_nothing() {
+    for size in BOTH {
+        let devices = [
+            (1, Device::legion_lights()),
+            (6, Device::legion_keyboard()),
+            (11, camera()),
+        ];
+        let mut controller = controller_with(&devices);
+        controller.goes_wrong(usize::MAX, Wrong::Silence, |order| {
+            matches!(order, Order::AskForDeviceNumber { .. })
+        });
+        let (width, height) = size.pixels();
+        let guards = two_guards(GuardResult::StillOn(ON));
+        let mut pc =
+            Pc::with_others(vec![controller], Ps2::Silent, &[], &guards).with_screen(width, height);
+        pc.run_to_finish();
+        assert_as_chosen(&pc.read(), "usb-test-copy-guard-on", size);
+    }
+}
+
+#[test]
+fn nothing_attached_and_no_controller() {
+    for size in BOTH {
+        let mut nothing = pc(
+            size,
+            vec![controller_with(&[])],
+            false,
+            Ps2::Answers(1),
+            GuardResult::Off,
+            &[],
+        );
+        nothing.run_to_finish();
+        assert_as_chosen(&nothing.read(), "usb-test-copy-nothing-attached", size);
+
+        let older = ControllerFacts {
+            place: PciPlace {
+                bus: 0,
+                slot: 0x1d,
+                function: 7,
+            },
+            maker: 0x8086,
+            device: 0x293a,
+            is_usb_3: false,
+        };
+        let (width, height) = size.pixels();
+        let mut none =
+            Pc::with_others(vec![], Ps2::Answers(1), &[older], &[]).with_screen(width, height);
+        none.run_to_finish();
+        assert_as_chosen(&none.read(), "usb-test-copy-no-controller", size);
+    }
+}
+
+#[test]
+fn late_devices_and_one_not_reached() {
+    for size in BOTH {
+        let devices = [
+            (1, Device::legion_lights()),
+            (3, receiver()),
+            (11, camera()),
+        ];
+        let mut controller = controller_with(&devices);
+        // Two come back late, one of them only just before the 30 seconds are over.
+        controller.port(1).comes_back_after = Some(2100);
+        controller.port(3).comes_back_after = Some(29_870);
+        let older = ControllerFacts {
+            place: PciPlace {
+                bus: 0,
+                slot: 0x1d,
+                function: 0,
+            },
+            maker: 0x8086,
+            device: 0x7a26,
+            is_usb_3: false,
+        };
+        let mut pc = pc(
+            size,
+            vec![controller],
+            false,
+            Ps2::Silent,
+            GuardResult::Off,
+            &[older],
+        );
+        // One is pulled out and plugged in again all the time, so that minos never finishes before.
+        pc.run_for(300);
+        while pc.now < 28_500 {
+            let now = pc.now;
+            pc.controller().plug_in(6, &Device::legion_keyboard(), now);
+            pc.run_for(1500);
+            pc.controller().pull_out(6);
+            pc.run_for(300);
+        }
+        let now = pc.now;
+        pc.controller().plug_in(6, &Device::legion_keyboard(), now);
+        assert_eq!(pc.run_to_finish(), 30_000);
+        assert_as_chosen(&pc.read(), "usb-test-copy-late-and-not-reached", size);
+    }
+}
+
+#[test]
+fn more_devices_than_fit() {
+    for size in BOTH {
+        let mut devices = vec![
+            (1, Device::legion_lights()),
+            (2, bluetooth()),
+            (3, receiver()),
+            (4, receiver()),
+            (5, card_reader()),
+            (6, Device::legion_keyboard()),
+            (7, bluetooth()),
+            (8, camera()),
+            (9, card_reader()),
+            (10, Device::mouse()),
+            (11, bluetooth()),
+            (12, camera()),
+            (13, card_reader()),
+            (14, Device::mouse()),
+        ];
+        if size == Size::Large {
+            devices.extend((15..=24).map(|port| (port, card_reader())));
+        }
+        let mut first = controller_with(&devices);
+        first.goes_wrong(3, Wrong::Code(4), |order| {
+            matches!(order, Order::GiveAddress { port: 4, .. })
+        });
+        let mut controllers = vec![first];
+        if size == Size::Large {
+            controllers.push(Controller::new(vec![Port::with(card_reader()); 4]));
+        }
+        let mut pc = pc(
+            size,
+            controllers,
+            false,
+            Ps2::Answers(1),
+            GuardResult::SwitchedOff,
+            &[],
+        );
+        pc.run_to_finish();
+        assert_as_chosen(&pc.read(), "usb-test-copy-more-than-fits", size);
+    }
+}
+
+#[test]
+fn a_crash_names_the_usb_step_it_happened_at() {
+    for size in BOTH {
+        let (width, height) = size.pixels();
+        let test = TestScreen::new(width, height);
+        let step = Step {
+            subject: StepSubject::Port(PortNumber {
+                controller: 1,
+                port: 6,
+            }),
+            words: "opening its key channel",
+        };
+        let cause = CrashCause::BadMemory {
+            address: 0x0dea_dbee_f000,
+        };
+        crash_message::show(test.picture(), cause, Some(step));
+        assert_as_chosen(&test.read(), "crashed-usb-test-copy", size);
+    }
+}
+
+#[test]
+fn a_keyboard_and_a_stick_in_one_device_fit_on_the_smallest_screen() {
+    let many = [KEYBOARD, MOUSE, STICK, TABLET, [255, 255, 255], [14, 1, 1]];
+    let device = Device::new(Speed::Full, (1, 2), 8, &many);
+    let mut pc = Pc::new(vec![controller_with(&[(1, device)])], Ps2::Silent).with_screen(640, 480);
+    pc.run_to_finish();
+    let words = pc.read().words;
+    let first = words
+        .iter()
+        .position(|row| row.starts_with("        1-1 "))
+        .expect("the device is listed");
+    assert_eq!(
+        words[first..first + 3],
+        [
+            "        1-1      0001:0002  full  3.1.1 3.1.2 8.6.80  Ready as a keyboard",
+            "                                  3.0.0 255.255.255",
+            "                                  14.1.1",
+        ]
+    );
+}

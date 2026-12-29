@@ -1,0 +1,53 @@
+        minos USB test copy
+
+        Now          Finished
+
+        Controller 1 00:14.0  8086:7a60  Ready, 26 ports
+                     In use before: 1 6 11. After: 1 6 11.
+                     command 00000001, status 00000000, PCI 0006 0010
+        Memory guard fed90000 c0000000/0 Graphics only, left alone
+      >              fed91000 c0000000/0 On, could not be switched off
+                     now c0000000/0
+        PS/2         Does not answer
+
+        Port     Device     Speed Kinds               Result
+      > 1-1                 full                      Failed, port 00000603
+                 asking for a device number: no answer in time, late.
+      > 1-6                 full                      Failed, port 00000603
+                 asking for a device number: no answer in time, late.
+      > 1-11                high                      Failed, port 00000e03
+                 asking for a device number: no answer in time, late.
+
+        Keyboard Data came  Last numbers                 minos understood
+        No keyboard is ready.
+
+        minos has finished looking. USB keyboards ready: 0.
+        Photograph this screen.
+        To switch this PC off, hold the power button until it goes dark.
+---
+        TTTTT ttt tttt tttt
+
+        qqq          tttttttt
+
+        qqqqqqqqqq q ttttttt  ttttttttt  tttttt tt ttttt
+                     tt ttt ttttttt t t ttt tttttt t t ttt
+                     ttttttt ttttttttt tttttt ttttttttt ttt tttt tttt
+        qqqqqq qqqqq tttttttt tttttttttt tttttttt ttttt tttt ttttt
+      m              tttttttt tttttttttt mmm mmmmm mmm mm mmmmmmmm mmm
+                     ttt tttttttttt
+        qqqq         tttt ttt tttttt
+
+        qqqq     qqqqqq     qqqqq qqqqq               qqqqqq
+      m ttt                 tttt                      mmmmmmm mmmm mmmmmmmm
+                 mmmmmm mmm m mmmmmm mmmmmmm mm mmmmmm mm mmmmm mmmmm
+      m ttt                 tttt                      mmmmmmm mmmm mmmmmmmm
+                 mmmmmm mmm m mmmmmm mmmmmmm mm mmmmmm mm mmmmm mmmmm
+      m tttt                tttt                      mmmmmmm mmmm mmmmmmmm
+                 mmmmmm mmm m mmmmmm mmmmmmm mm mmmmmm mm mmmmm mmmmm
+
+        qqqqqqqq qqqq qqqq  qqqq qqqqqqq                 qqqqq qqqqqqqqqq
+        tt tttttttt tt tttttt
+
+        ttttt ttt tttttttt tttttttt ttt ttttttttt tttttt tt
+        tttttttttt tttt ttttttt
+        tt tttttt tttt tt tttt tttt ttt ttttt tttttt ttttt tt tttt ttttt

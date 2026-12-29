@@ -11,6 +11,9 @@
 //! screen.print(Ink::Text, format_args!("{total:>5} MB"));
 //! screen.end_line();
 //! ```
+//!
+//! The USB test copy uses it in another way: nothing scrolls there, and each row has its fixed place
+//! ([`TextScreen::row`]).
 
 use core::fmt::{self, Display, Write};
 
@@ -181,6 +184,33 @@ impl TextScreen {
         self.last_word_is_whole = false;
     }
 
+    /// How many rows the screen has.
+    pub fn row_count(&self) -> u32 {
+        self.grid.rows()
+    }
+
+    /// How many letters a row of text can take.
+    pub fn text_width(&self) -> u32 {
+        self.grid.text_end().saturating_sub(TEXT_COLUMN)
+    }
+
+    /// Begins to write a row at a fixed place, counted from 0 at the top. Whatever stood there and
+    /// is not written again is gone once the row is dropped. A row below the last is written
+    /// nowhere. With `is_marked`, a `>` stands in its margin.
+    pub fn row(&mut self, row: u32, is_marked: bool) -> FixedRow<'_> {
+        let mut fixed = FixedRow {
+            screen: self,
+            row,
+            column: 0,
+        };
+        fixed.empty_up_to(PROMPT_SIGN_COLUMN);
+        if is_marked {
+            fixed.add('>', Ink::Mark);
+        }
+        fixed.empty_up_to(TEXT_COLUMN);
+        fixed
+    }
+
     /// Whether nothing stands above the writing place, as at startup and after
     /// [`TextScreen::clear`].
     pub fn is_empty(&self) -> bool {
@@ -318,6 +348,58 @@ impl TextScreen {
                 self.grid.draw_hollow_box(column, row, look::TYPED);
             }
         }
+    }
+}
+
+/// A row being written at a fixed place, from left to right.
+pub struct FixedRow<'a> {
+    /// The screen it is on.
+    screen: &'a mut TextScreen,
+    /// Which row it is.
+    row: u32,
+    /// The column the next letter goes to.
+    column: u32,
+}
+
+impl FixedRow<'_> {
+    /// Goes on at a column, counted from the text column. If the text before it already reaches
+    /// that far, one cell is left empty in between.
+    pub fn at(&mut self, column: u32) -> &mut Self {
+        self.empty_up_to((TEXT_COLUMN + column).max(self.column + 1));
+        self
+    }
+
+    /// Writes some text. What does not fit in the row is left out.
+    pub fn put(&mut self, ink: Ink, words: impl Display) -> &mut Self {
+        write_each(words, |character| self.add(character, ink));
+        self
+    }
+
+    /// Writes one character.
+    fn add(&mut self, character: char, ink: Ink) {
+        self.set(Cell::with(character, ink));
+    }
+
+    /// Leaves cells empty up to a column.
+    fn empty_up_to(&mut self, column: u32) {
+        while self.column < column.min(self.screen.grid.text_end()) {
+            self.set(Cell::EMPTY);
+        }
+    }
+
+    /// Fills the next cell, if there is one.
+    fn set(&mut self, cell: Cell) {
+        if self.row < self.screen.grid.rows() && self.column < self.screen.grid.text_end() {
+            self.screen.set(self.column, self.row, cell);
+            self.column += 1;
+        }
+    }
+}
+
+impl Drop for FixedRow<'_> {
+    /// Ends the row: the rest of it is empty.
+    fn drop(&mut self) {
+        self.empty_up_to(u32::MAX);
     }
 }
 

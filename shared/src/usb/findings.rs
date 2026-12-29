@@ -203,10 +203,10 @@ pub(super) enum Understood {
 /// What is known about whatever is plugged into a port.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DeviceFinding {
-    /// Whether anything was found there, so that it belongs on the test copy's list.
+    /// Whether it belongs on the test copy's list: minos has begun with it, or never got to it.
     pub(super) is_listed: bool,
-    /// Whether it was pulled out again.
-    is_gone: bool,
+    /// Whether it is plugged in now.
+    is_there: bool,
     /// How fast it talks.
     pub(super) speed: Option<Speed>,
     /// The maker's number, and the maker's number for this device.
@@ -225,7 +225,7 @@ impl DeviceFinding {
     /// Nothing was found there.
     const NONE: DeviceFinding = DeviceFinding {
         is_listed: false,
-        is_gone: false,
+        is_there: false,
         speed: None,
         numbers: None,
         kinds: Kinds::NONE,
@@ -306,9 +306,9 @@ impl Findings {
 
     /// Everything plugged in, by controller and port.
     pub(super) fn devices(&self) -> impl Iterator<Item = (u8, u8, &DeviceFinding)> {
-        (1..)
+        self.controllers()
             .zip(&self.devices)
-            .flat_map(|(controller, devices)| {
+            .flat_map(|((controller, _), devices)| {
                 (0..=u8::MAX)
                     .zip(devices)
                     .map(move |(port, device)| (controller, port, device))
@@ -337,7 +337,7 @@ impl Findings {
                     || device
                         .keyboard
                         .is_some_and(|keyboard| keyboard.failure.is_some());
-                has_failed && !device.is_gone
+                has_failed && device.is_there
             })
         };
         let mut controllers = self.controllers();
@@ -356,8 +356,11 @@ impl Findings {
 
     // Reports. Once the test copy has finished, only those about keyboards count.
 
-    /// The test copy has finished.
+    /// The test copy has finished. What is plugged in and was not reached is listed as well.
     pub(super) fn finish(&mut self) {
+        for device in self.devices.as_flattened_mut() {
+            device.is_listed |= device.is_there;
+        }
         self.is_finished = true;
         self.has_changed = true;
     }
@@ -432,7 +435,7 @@ impl Findings {
         self.change_controller(controller, |finding| finding.used_after.add(port));
         self.change_device(controller, port, |device| {
             *device = DeviceFinding {
-                is_listed: true,
+                is_there: true,
                 ..DeviceFinding::NONE
             };
         });
@@ -441,7 +444,7 @@ impl Findings {
     /// It was pulled out. Only what it failed at, or typed, stays on the photo.
     pub(super) fn device_left(&mut self, controller: u8, port: u8) {
         self.change_device(controller, port, |device| {
-            device.is_gone = true;
+            device.is_there = false;
             device.is_listed = matches!(
                 device.result,
                 DeviceResult::Ready | DeviceResult::Failed { .. }

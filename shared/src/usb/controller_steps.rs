@@ -910,7 +910,7 @@ impl ControllerSteps {
     /// A device was plugged in, or shows up after the reset of its controller.
     fn device_came(&mut self, port: u8, around: &mut Around) {
         let now = around.now;
-        let was_expected = self.expected.contains(port);
+        let was_expected = self.expected.contains(port) && self.is_expecting(now);
         self.expected.remove(port);
         let known = self.port_mut(port);
         if now.saturating_sub(known.left_at) >= SAME_DEVICE {
@@ -961,6 +961,9 @@ impl ControllerSteps {
                 ..
             } = *self.port(port);
             let needs_reset = !self.usb_3_ports.contains(port) || !state.is_on();
+            around
+                .findings
+                .change_device(self.number, port, |device| device.is_listed = true);
             self.trying = Some(DeviceSteps::new(
                 (port, state),
                 Place(self.next_place),

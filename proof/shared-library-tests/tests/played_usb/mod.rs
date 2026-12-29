@@ -222,6 +222,8 @@ pub struct Port {
     shows_up: Option<Moment>,
     /// Its register.
     state: u32,
+    /// What minos was told of it last.
+    told: u32,
 }
 
 impl Port {
@@ -505,6 +507,7 @@ impl Controller {
                 for port in &mut self.ports {
                     port.device = port.device.as_ref().map(Device::unplugged);
                     port.state = HAS_POWER;
+                    port.told = HAS_POWER;
                     port.reset_ends = None;
                     port.shows_up = None;
                 }
@@ -560,6 +563,7 @@ impl Controller {
                 let port = self.port(port);
                 let state = PortState(port.state);
                 port.state &= !(DEVICE_NEWS | RESET_NEWS);
+                port.told = port.state;
                 Answer::Port(state)
             }
             Order::TakeBack => {
@@ -750,7 +754,6 @@ impl Controller {
             return;
         }
         for (port, one) in (1..).zip(&mut self.ports) {
-            let before = one.state;
             if one.shows_up.is_some_and(|time| now >= time)
                 && let Some(device) = &mut one.device
             {
@@ -771,7 +774,8 @@ impl Controller {
                     device.on_since = Some(now);
                 }
             }
-            if one.state != before {
+            if one.state != one.told && one.state & (DEVICE_NEWS | RESET_NEWS) != 0 {
+                one.told = one.state;
                 let state = PortState(one.state);
                 minos.take_news(number, News::Port { port, state }, now);
             }
@@ -1097,12 +1101,6 @@ pub fn report(modifiers: u8, keys: &[u8]) -> [u8; 8] {
 /// The Legion as four public records show it: one controller with 26 ports, both its keyboards,
 /// the stick, a camera and Bluetooth.
 pub fn legion() -> Controller {
-    let mut ports: Vec<Port> = (1..=26)
-        .map(|port| Port {
-            is_usb_3: port > 16,
-            ..Port::empty()
-        })
-        .collect();
     let camera = Device::new(
         Speed::High,
         (0x30c9, 0x00ac),
@@ -1115,14 +1113,23 @@ pub fn legion() -> Controller {
         64,
         &[[224, 1, 1], [224, 1, 1]],
     );
-    for (port, device) in [
+    controller_with(&[
         (1, Device::legion_lights()),
         (6, Device::legion_keyboard()),
         (11, camera),
         (14, bluetooth),
         (17, Device::stick()),
-    ] {
-        ports[port - 1] = Port::with(device);
+    ])
+}
+
+/// A controller like the Legion's, with these devices: 26 ports, 17 and up for USB 3.
+pub fn controller_with(devices: &[(u8, Device)]) -> Controller {
+    let mut ports = vec![Port::empty(); 26];
+    for (port, device) in devices {
+        ports[usize::from(*port) - 1] = Port::with(device.clone());
+    }
+    for port in &mut ports[16..] {
+        port.is_usb_3 = true;
     }
     Controller::new(ports)
 }

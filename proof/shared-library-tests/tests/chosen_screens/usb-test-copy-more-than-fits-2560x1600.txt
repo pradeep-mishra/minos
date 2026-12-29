@@ -1,0 +1,87 @@
+        minos USB test copy
+
+        Now          Finished
+
+        Controller 1 00:14.0  8086:7a60  Ready, 26 ports
+                     In use before: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+                     21 22 23 24. After: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19
+                     20 21 22 23 24.
+        Controller 2 00:0d.0  8086:a73e  Ready, 4 ports
+                     In use before: 1 2 3 4. After: 1 2 3 4.
+        Memory guard fed90000 c0000000/0 Graphics only, left alone
+                     fed91000 c0000000/0 Was on, switched off
+        PS/2         Answers
+
+        Port     Device     Speed Kinds               Result
+        1-1      048d:c995  full  3.1.1 3.0.0         Ready as a keyboard
+        1-2      8087:0033  full  224.1.1 224.1.1     No keyboard
+        1-3      046d:c52b  full  3.0.0               May be a keyboard
+                 It does not offer the simple form of data that minos reads.
+      > 1-4                 full                      Failed 4, port 00000603
+                 giving it an address: the connection broke.
+        1-5      0bda:0129  high  255.6.80            No keyboard
+        1-6      048d:c106  full  3.1.1               Ready as a keyboard
+        1-7      8087:0033  full  224.1.1 224.1.1     No keyboard
+        1-8      30c9:00ac  high  14.1.1 14.2.1       No keyboard
+                                  254.1.1
+        1-9      0bda:0129  high  255.6.80            No keyboard
+        1-10     046d:c077  low   3.1.2               No keyboard
+        1-11     8087:0033  full  224.1.1 224.1.1     No keyboard
+        1-12     30c9:00ac  high  14.1.1 14.2.1       No keyboard
+                                  254.1.1
+        1-13     0bda:0129  high  255.6.80            No keyboard
+        1-14     046d:c077  low   3.1.2               No keyboard
+        14 more devices are left out.
+
+        Keyboard Data came  Last numbers                 minos understood
+        PS/2     no key data has arrived yet
+        1-1      no key data has arrived yet
+        1-6      no key data has arrived yet
+
+        minos has finished looking. USB keyboards ready: 2.
+        Photograph this screen, press the A key 3 times, photograph it again.
+        To switch this PC off, hold the power button until it goes dark.
+---
+        TTTTT ttt tttt tttt
+
+        qqq          tttttttt
+
+        qqqqqqqqqq q ttttttt  ttttttttt  tttttt tt ttttt
+                     tt ttt ttttttt t t t t t t t t t tt tt tt tt tt tt tt tt tt tt tt
+                     tt tt tt ttt tttttt t t t t t t t t t tt tt tt tt tt tt tt tt tt tt
+                     tt tt tt tt ttt
+        qqqqqqqqqq q ttttttt  ttttttttt  tttttt t ttttt
+                     tt ttt ttttttt t t t tt tttttt t t t tt
+        qqqqqq qqqqq tttttttt tttttttttt tttttttt ttttt tttt ttttt
+                     tttttttt tttttttttt ttt ttt tttttttt ttt
+        qqqq         ttttttt
+
+        qqqq     qqqqqq     qqqqq qqqqq               qqqqqq
+        ttt      ttttttttt  tttt  ttttt ttttt         ttttt tt t tttttttt
+        ttt      ttttttttt  tttt  ttttttt ttttttt     tt tttttttt
+        ttt      ttttttttt  tttt  ttttt               ttt tt t tttttttt
+                 tt tttt ttt ttttt ttt tttttt tttt tt tttt tttt ttttt tttttt
+      m ttt                 tttt                      mmmmmm mm mmmm mmmmmmmm
+                 mmmmmm mm mm mmmmmmmm mmm mmmmmmmmmm mmmmmm
+        ttt      ttttttttt  tttt  tttttttt            tt tttttttt
+        ttt      ttttttttt  tttt  ttttt               ttttt tt t tttttttt
+        ttt      ttttttttt  tttt  ttttttt ttttttt     tt tttttttt
+        ttt      ttttttttt  tttt  tttttt tttttt       tt tttttttt
+                                  ttttttt
+        ttt      ttttttttt  tttt  tttttttt            tt tttttttt
+        tttt     ttttttttt  ttt   ttttt               tt tttttttt
+        tttt     ttttttttt  tttt  ttttttt ttttttt     tt tttttttt
+        tttt     ttttttttt  tttt  tttttt tttttt       tt tttttttt
+                                  ttttttt
+        tttt     ttttttttt  tttt  tttttttt            tt tttttttt
+        tttt     ttttttttt  ttt   ttttt               tt tttttttt
+        qq qqqq qqqqqqq qqq qqqq qqqq
+
+        qqqqqqqq qqqq qqqq  qqqq qqqqqqq                 qqqqq qqqqqqqqqq
+        TTTT     tt ttt tttt ttt ttttttt ttt
+        TTT      tt ttt tttt ttt ttttttt ttt
+        TTT      tt ttt tttt ttt ttttttt ttt
+
+        ttttt ttt tttttttt tttttttt ttt ttttttttt tttttt tt
+        tttttttttt tttt ttttttt ttttt ttt T ttt t tttttt tttttttttt tt tttttt
+        tt tttttt tttt tt tttt tttt ttt ttttt tttttt ttttt tt tttt ttttt

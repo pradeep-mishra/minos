@@ -1,0 +1,15 @@
+        minos
+        Type help and press Enter to see every command.
+
+        minos found no keyboard it can use.
+        Plug a USB keyboard into this PC, then switch it off and on again.
+
+    1 > █
+---
+        TTTTT
+        tttt TTTT ttt ttttt ttttt tt ttt ttttt tttttttt
+
+        ttttt ttttt tt tttttttt tt ttt tttt
+        tttt t ttt tttttttt tttt tttt ttt tttt tttttt tt ttt ttt tt tttttt
+
+    m m T

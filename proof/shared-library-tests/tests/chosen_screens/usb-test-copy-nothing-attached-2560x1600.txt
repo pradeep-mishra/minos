@@ -1,0 +1,39 @@
+        minos USB test copy
+
+        Now          Finished
+
+        Controller 1 00:14.0  8086:7a60  Ready, 26 ports
+                     In use before: none. After: none.
+        Memory guard fed90000 c0000000/0 Graphics only, left alone
+                     fed91000 00000000/0 Off
+        PS/2         Answers
+
+        Port     Device     Speed Kinds               Result
+        Nothing is plugged into USB.
+
+        Keyboard Data came  Last numbers                 minos understood
+        PS/2     no key data has arrived yet
+
+        minos has finished looking. USB keyboards ready: 0.
+        Photograph this screen, press the A key 3 times, photograph it again.
+        To switch this PC off, hold the power button until it goes dark.
+---
+        TTTTT ttt tttt tttt
+
+        qqq          tttttttt
+
+        qqqqqqqqqq q ttttttt  ttttttttt  tttttt tt ttttt
+                     tt ttt ttttttt ttttt tttttt ttttt
+        qqqqqq qqqqq tttttttt tttttttttt tttttttt ttttt tttt ttttt
+                     tttttttt tttttttttt ttt
+        qqqq         ttttttt
+
+        qqqq     qqqqqq     qqqqq qqqqq               qqqqqq
+        ttttttt tt ttttttt tttt tttt
+
+        qqqqqqqq qqqq qqqq  qqqq qqqqqqq                 qqqqq qqqqqqqqqq
+        TTTT     tt ttt tttt ttt ttttttt ttt
+
+        ttttt ttt tttttttt tttttttt ttt ttttttttt tttttt tt
+        tttttttttt tttt ttttttt ttttt ttt T ttt t tttttt tttttttttt tt tttttt
+        tt tttttt tttt tt tttt tttt ttt ttttt tttttt ttttt tt tttt ttttt

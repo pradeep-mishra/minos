@@ -1,0 +1,39 @@
+        minos USB test copy
+
+      > Now          Port 1-6: asking for its parts
+
+        Controller 1 00:14.0  8086:7a60  Ready, 26 ports
+                     In use before: 1 3 4 6 9 11 14 19. After: 1 3 4 6 9 11 14 19.
+        Memory guard This PC has none
+        PS/2         Answers
+
+        Port     Device     Speed Kinds               Result
+        1-1      048d:c995  full  3.1.1 3.0.0         Ready as a keyboard
+        1-3      046d:c52b  full  3.0.0               May be a keyboard
+                 It does not offer the simple form of data that minos reads.
+        1-4      046d:c077  low   3.1.2               No keyboard
+        1-6      048d:c106  full
+
+        Keyboard Data came  Last numbers                 minos understood
+        PS/2     no key data has arrived yet
+        1-1      no key data has arrived yet
+---
+        TTTTT ttt tttt tttt
+
+      m qqq          mmmm mmmm mmmmmm mmm mmm mmmmm
+
+        qqqqqqqqqq q ttttttt  ttttttttt  tttttt tt ttttt
+                     tt ttt ttttttt t t t t t tt tt ttt tttttt t t t t t tt tt ttt
+        qqqqqq qqqqq tttt tt ttt tttt
+        qqqq         ttttttt
+
+        qqqq     qqqqqq     qqqqq qqqqq               qqqqqq
+        ttt      ttttttttt  tttt  ttttt ttttt         ttttt tt t tttttttt
+        ttt      ttttttttt  tttt  ttttt               ttt tt t tttttttt
+                 tt tttt ttt ttttt ttt tttttt tttt tt tttt tttt ttttt tttttt
+        ttt      ttttttttt  ttt   ttttt               tt tttttttt
+        ttt      ttttttttt  tttt
+
+        qqqqqqqq qqqq qqqq  qqqq qqqqqqq                 qqqqq qqqqqqqqqq
+        TTTT     tt ttt tttt ttt ttttttt ttt
+        TTT      tt ttt tttt ttt ttttttt ttt
