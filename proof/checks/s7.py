@@ -27,12 +27,13 @@ from kit.usb import (
     controller_rows,
     device,
     device_rows,
-    display_of,
+    displays,
     finished_screen,
     guard_row,
     in_columns,
     keyboard,
     keyboard_row,
+    plug_in,
     ports_in_use,
     requests_of_minos,
     start_test_copy,
@@ -49,10 +50,11 @@ REACHED_BY = PROGRAMS + (
 
 NO_KEYBOARD = [
     line("minos found no keyboard it can use."),
-    line("Plug a USB keyboard into this PC, then switch it off and on again."),
+    line("Plug a USB keyboard into this PC. It works without a restart."),
     EMPTY_ROW,
 ]
-"""The message without any keyboard, as in the chosen picture `opening-no-keyboard.png`."""
+"""The message without any keyboard, as in the chosen picture
+`opening-no-keyboard-plug-in-any-time.png`."""
 
 
 def s7_check(name, covers):
@@ -562,17 +564,10 @@ def usb_photo_crowded(run, evidence):
         expect_equal("Rows used", screen.row_count, len(expected))
 
 
-def plug_in(pc, name):
-    """Plugs a USB keyboard in while the PC runs. Its display is there already."""
-    settings = {"id": name, "display": display_of(name), "usb_version": 1}
-    pc.ask("device_add", driver="usb-kbd", **settings)
-
-
 @s7_check("usb-photo-plugged-in-late", "a keyboard plugged in while minos listens counts")
 def usb_photo_plugged_in_late(run, evidence):
     """And one plugged in once minos has finished changes nothing on the screen."""
-    displays = [device("bochs-display", id=display_of(name)) for name in ("usb", "later")]
-    with start_test_copy(run, evidence, *itertools.chain(*displays)) as pc:
+    with start_test_copy(run, evidence, *displays("usb", "later")) as pc:
         listening = in_columns(
             (0, 13), [("Now", QUIET), ("All ports: listening for late devices", MARK)], mark=True
         )

@@ -58,6 +58,27 @@ MORE_PORTS = device("qemu-xhci", id="more", p2=15, p3=15)
 a hub by itself when they run out. Its devices are put on `bus="more.0"`."""
 
 
+# Plugging in and pulling out while the PC runs.
+
+
+def displays(*names):
+    """Words that add the displays of keyboards that are plugged in later. A display cannot be added
+    to a PC that runs."""
+    return [word for name in names for word in device("bochs-display", id=display_of(name))]
+
+
+def plug_in(pc, name, **settings):
+    """Plugs a USB keyboard of 12 Mb/s in while the PC runs. Its display is there already. `settings`
+    may name the port, as the emulator counts them."""
+    words = {"id": name, "display": display_of(name), "usb_version": 1, **settings}
+    pc.ask("device_add", driver="usb-kbd", **words)
+
+
+def pull_out(pc, name):
+    """Pulls a device out while the PC runs."""
+    pc.ask("device_del", id=name)
+
+
 # Keys for one keyboard.
 
 
