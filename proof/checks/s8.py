@@ -333,6 +333,35 @@ def usb_behind_a_hub(run, evidence):
 
 
 @s8_check(
+    "usb-in-and-out-quickly",
+    "a keyboard goes in and out of a hub port so fast that no try ends, and types once it stays",
+)
+def usb_in_and_out_quickly(run, evidence):
+    """Many times in a row, and the times in between differ, so that each step of a try is the one
+    that breaks off somewhere. Never is it out for a whole second."""
+    words = [*hub("hub", "2"), *displays("usb")]
+    with run.start(evidence, *words) as pc:
+        session = s2.Session(pc)
+        for rounds, stays_in, stays_out in (
+            (6, 0.12, 0.2),
+            (12, 0.11, 0.1),
+            (12, 0.12, 0.2),
+            (12, 0.13, 0.2),
+            (12, 0.12, 0.4),
+        ):
+            for _ in range(rounds):
+                plug_in(pc, "usb", port="2.1")
+                time.sleep(stays_in)
+                pull_out(pc, "usb")
+                time.sleep(stays_out)
+            evidence.note("seconds in, seconds out", [stays_in, stays_out])
+            plug_in(pc, "usb", port="2.1")
+            types_in_time(session, evidence, "usb", time.monotonic())
+            pull_out(pc, "usb")
+        session.keep("typed-each-time")
+
+
+@s8_check(
     "usb-hub-out-and-in",
     "a hub pulled out takes only its own keyboards away; in again, they type",
 )
@@ -568,10 +597,18 @@ def usb_photo_hubs(run, evidence):
 def usb_readme_hubs(run, evidence):
     """The README's emulator is started with the words it gives, and its orders are given to it as a
     person would in Terminal. The PC has no PS/2 keyboard here, so every key comes over USB. Without
-    a display of its own, the keyboard plugged in last gets the keys."""
+    a display of its own, the keyboard plugged in last gets the keys.
+
+    Then the same on a PC with a PS/2 keyboard, up to where the hub is pulled out. From there on that
+    one gets the keys, as the README says."""
     file = run.project / "README.md"
     words = " ".join(file.read_text().split())
-    for phrase in ("into a USB hub", "plugged in while it runs", "It works without a restart."):
+    for phrase in (
+        "into a USB hub",
+        "plugged in while it runs",
+        "It works without a restart.",
+        "Your keys go to the PC's PS/2 keyboard.",
+    ):
         if phrase not in words:
             raise Failure(f'The README lacks "{phrase}".')
     for gone in ("does not work yet", "then switch it off and on again"):
@@ -581,17 +618,33 @@ def usb_readme_hubs(run, evidence):
     orders = re.findall(r"^\| `(device_\w+ [^`]+)` \|", file.read_text(), re.MULTILINE)
     expect_equal("The README's orders", 5, len(orders))
     added = command[command.index("stdio") + 1 :]
+
+    def give(pc, order):
+        """Gives an order to the emulator, and waits as long as a keyboard may take."""
+        answer = pc.ask("human-monitor-command", **{"command-line": order})
+        expect_equal(f"The emulator's answer to {order}", "", answer)
+        time.sleep(READY_LIMIT)
+
     with run.start(evidence, *NO_PS2, *added) as pc:
         session = s2.Session(pc)
         session.type("echo a")
         session.look()
         for order in orders:
-            answer = pc.ask("human-monitor-command", **{"command-line": order})
-            expect_equal(f"The emulator's answer to {order}", "", answer)
-            time.sleep(READY_LIMIT)
+            give(pc, order)
             has_keyboard = "hub" not in order
             if has_keyboard:
                 session.type("b")
             session.look()
         session.enter(s2.line("abbb"))
         session.keep("answered")
+
+    hub_is_gone = orders.index("device_del hub")
+    with run.start(evidence, *added) as pc:
+        session = s2.Session(pc)
+        session.type("echo a")
+        session.look()
+        for order in orders[: hub_is_gone + 1]:
+            give(pc, order)
+        session.type("b")
+        session.enter(s2.line("ab"))
+        session.keep("answered-on-ps2")

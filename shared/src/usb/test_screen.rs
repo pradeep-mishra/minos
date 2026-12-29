@@ -436,10 +436,13 @@ impl Page<'_> {
             DeviceResult::MayBeKeyboard => {
                 row.put(Ink::Text, format_args!("May be a keyboard{late}"))
             }
-            DeviceResult::Hub { port_count } => row.put(
-                Ink::Text,
-                format_args!("A hub with {port_count} ports{late}"),
-            ),
+            DeviceResult::Hub { port_count } => {
+                let ports = if port_count == 1 { "port" } else { "ports" };
+                row.put(
+                    Ink::Text,
+                    format_args!("A hub with {port_count} {ports}{late}"),
+                )
+            }
             DeviceResult::Failed { failure, port } => {
                 row.put(Ink::Mark, "Failed");
                 if let Some(code) = failure.code {

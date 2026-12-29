@@ -48,7 +48,8 @@ impl Reason {
     pub(super) fn of_code(code: u8) -> Reason {
         match code {
             3 => Reason::MoreThanFits,
-            4 => Reason::ConnectionBroke,
+            // The second one is said when a hub was translating ("split transaction error").
+            4 | 36 => Reason::ConnectionBroke,
             6 => Reason::DeviceRefused,
             _ => Reason::ControllerRefused,
         }
@@ -80,6 +81,32 @@ impl Reason {
             Reason::MemoryOutOfReach => "it cannot reach all of this PC's memory",
             Reason::NoMemory => "there is no memory left",
         }
+    }
+}
+
+/// A reason, and the controller's own number for what happened, if one came.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Cause {
+    /// Why.
+    pub(super) reason: Reason,
+    /// The number.
+    pub(super) code: Option<u8>,
+}
+
+impl Cause {
+    /// The controller said what went wrong, by its number.
+    pub(super) fn of_code(code: u8) -> Cause {
+        Cause {
+            reason: Reason::of_code(code),
+            code: Some(code),
+        }
+    }
+}
+
+impl From<Reason> for Cause {
+    /// No number came.
+    fn from(reason: Reason) -> Cause {
+        Cause { reason, code: None }
     }
 }
 

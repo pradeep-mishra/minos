@@ -11,9 +11,12 @@ mod hub_ports;
 
 use core::cmp::Reverse;
 
-use super::device_steps::{self, ASKING_FOR_PORTS, DeviceSteps, Progress};
+use super::device_steps::{
+    self, ASKING_FOR_PORTS, DeviceSteps, OPENING_KEY_CHANNEL, Progress, SETTING_LIGHTS,
+    SWITCHING_PORTS_ON,
+};
 use super::entries::{PortState, Translator};
-use super::findings::{ControllerResult, DeviceResult, Failure, Findings, Reason};
+use super::findings::{Cause, ControllerResult, DeviceResult, Failure, Findings, Reason};
 use super::reports::Keys;
 use super::{
     Answer, ControllerState, KeySource, MOST_PLACES, Moment, News, Order, PROMPT_LIMIT, Place,
@@ -43,9 +46,17 @@ const STEADY: Moment = 100;
 const REST_BEFORE_NEXT_TRY: Moment = 100;
 /// How often each device is tried.
 const MOST_TRIES: u8 = 3;
+/// How long a device must stay plugged in after that many tries in a row were broken off by its
+/// going away. Somebody who plugs it in and out quickly does not get that far, so those tries do not
+/// use up the ones it has. One that drops off by itself at each try does get there, and from then on
+/// its tries count. Together with a try this fits into the 2 seconds after which a keyboard types.
+const LONG_STEADY: Moment = 1000;
 /// A device that was gone for less than this is the same one, and its failed tries still count.
 /// Else one that drops off at each reset would be tried without end.
 const SAME_DEVICE: Moment = 1000;
+/// After a hub has worked for so long, its failed tries are forgotten. So one that falters now and
+/// then is not given up, but one that fails as soon as it is ready is.
+const WORKS_WELL: Moment = 5000;
 /// How often in a row reading a keyboard is begun anew after it went wrong.
 const MOST_READING_FAILURES: u8 = 3;
 /// How long minos waits before each of these, so that a short disturbance does not use them up.
@@ -123,6 +134,8 @@ impl Stage {
 const WAITING_UNTIL_READY: &str = "waiting until it is ready";
 /// The words while an order that hangs is taken back.
 const TAKING_BACK: &str = "taking back an order";
+/// The words while the number of a device goes back that is gone or has failed.
+const GIVING_NUMBER_BACK: &str = "giving back its number";
 
 /// What minos knows about a port.
 #[derive(Clone, Copy, Debug)]
@@ -132,8 +145,16 @@ struct Port {
     /// Whether a change of what is plugged in was already dealt with, and is only still marked
     /// because the note was not taken yet.
     is_change_known: bool,
-    /// How many tries of the device in it have failed.
+    /// How many tries of the device in it have failed, since one like it last worked.
     failed_tries: u8,
+    /// How many tries in a row broke off because the device went away.
+    broken_off: u8,
+    /// Whether its last try failed and it is not known yet if that was because the device had just
+    /// been pulled out. The port is asked first, since a message to a missing device breaks before
+    /// the port tells that nothing is there any more.
+    is_in_doubt: bool,
+    /// Whether the device went away while its port was being reset, even if it is there again.
+    left_in_reset: bool,
     /// Whether minos has finished with that device.
     is_settled: bool,
     /// Whether an order for that device hung the controller. Then it is tried after all others.
@@ -150,6 +171,9 @@ impl Port {
         state: PortState(0),
         is_change_known: false,
         failed_tries: 0,
+        broken_off: 0,
+        is_in_doubt: false,
+        left_in_reset: false,
         is_settled: false,
         has_hung: false,
         not_before: 0,
@@ -159,6 +183,38 @@ impl Port {
     /// Whether a device in it still has to be tried.
     fn is_waiting(&self) -> bool {
         self.state.has_device() && !self.is_settled
+    }
+
+    /// How long the device in it must stay there before it is tried.
+    fn steady_time(&self) -> Moment {
+        if self.broken_off < MOST_TRIES {
+            STEADY
+        } else {
+            LONG_STEADY
+        }
+    }
+
+    /// The device works, so what went wrong before does not matter any more.
+    fn forget_failures(&mut self) {
+        self.failed_tries = 0;
+        self.broken_off = 0;
+    }
+
+    /// One more try of the device in it has failed. The next one comes after a rest, if there is
+    /// one.
+    fn count_failed_try(&mut self, now: Moment) {
+        self.failed_tries += 1;
+        self.is_settled = self.failed_tries >= MOST_TRIES;
+        self.not_before = now + REST_BEFORE_NEXT_TRY;
+    }
+
+    /// A try broke off because the device went away.
+    fn count_broken_off_try(&mut self, now: Moment) {
+        if self.broken_off >= MOST_TRIES {
+            self.count_failed_try(now);
+        }
+        self.broken_off = self.broken_off.saturating_add(1);
+        self.not_before = now + self.steady_time();
     }
 }
 
@@ -406,6 +462,7 @@ impl ControllerSteps {
             Stage::Runs => {
                 self.trying.is_none()
                     && self.failed_try.is_none()
+                    && !self.is_own_port_in_doubt()
                     && self.ports_with_news.is_empty()
                     && (self.takes_no_orders || !self.has_busy_hub())
                     && !self.is_expecting(now)
@@ -430,6 +487,17 @@ impl ControllerSteps {
     /// Whether a device still has to be tried, and can be.
     fn has_waiting_port(&self) -> bool {
         self.can_try() && self.known_ports().any(|(_, port)| port.is_waiting())
+    }
+
+    /// Whether a port of its own has to be asked if the device there is gone. Those of hubs are
+    /// asked in their turn.
+    fn is_own_port_in_doubt(&self) -> bool {
+        self.ports.iter().any(|port| port.is_in_doubt)
+    }
+
+    /// Whether an order that takes time is under way.
+    pub(super) fn has_order_under_way(&self) -> bool {
+        self.under_way.is_some()
     }
 
     /// Whether one more try is possible: there is a free place, and the controller takes orders.
@@ -586,7 +654,7 @@ impl ControllerSteps {
         if let Some(port) = self.ports_with_news.first() {
             return self.give_at_once(Order::ClearPortNews { port });
         }
-        if self.failed_try.is_some() {
+        if self.failed_try.is_some() || self.is_own_port_in_doubt() {
             return self.give_at_once(Order::ReadAllPorts);
         }
         if self.takes_no_orders {
@@ -645,8 +713,27 @@ impl ControllerSteps {
         Some(order)
     }
 
-    /// Gives an order that takes time.
+    /// Gives an order that takes time, and shows what it is for. The steps of a try and those of the
+    /// controller itself are shown by whoever takes them.
     fn give(&mut self, order: Order, owner: For, now: Moment) -> Option<Order> {
+        let shown = match owner {
+            For::Try | For::Nobody | For::Hub(_, HubQuestion::ResetPort) => None,
+            For::Hub(place, HubQuestion::PowerAgain(_)) => Some((place, SWITCHING_PORTS_ON)),
+            For::Hub(place, _) => Some((place, ASKING_FOR_PORTS)),
+            For::Light(place) => Some((place, SETTING_LIGHTS)),
+            For::Repair(place) if self.keyboard_way(place).is_none() => {
+                Some((place, ASKING_FOR_PORTS))
+            }
+            For::Repair(place) => Some((place, OPENING_KEY_CHANNEL)),
+            For::GiveBack(place) => Some((place, GIVING_NUMBER_BACK)),
+        };
+        if let Some((place, words)) = shown {
+            let way = self.slots[usize::from(place.0)].way;
+            self.step = Step {
+                subject: StepSubject::Port(self.port_number(way)),
+                words,
+            };
+        }
         self.under_way = Some(UnderWay {
             order,
             owner,
@@ -725,14 +812,14 @@ impl ControllerSteps {
                     self.is_overdue(For::Try, around);
                 }
                 if self.slots[usize::from(place.0)].hub.is_some() {
-                    self.hub_failed(place, Reason::NoAnswer, around);
+                    self.hub_failed(place, Reason::NoAnswer.into(), around);
                 }
             }
             For::Light(place) => self.slots[usize::from(place.0)].is_silent = true,
             For::Repair(place) => {
                 let slot = &mut self.slots[usize::from(place.0)];
                 if slot.repair == Repair::ReadOn || slot.hub.is_some() {
-                    self.reading_failed(place, Reason::NoAnswer, around);
+                    self.reading_failed(place, Reason::NoAnswer.into(), around);
                 } else {
                     slot.is_silent = true;
                     slot.repair = Repair::ReadOn;
@@ -980,22 +1067,34 @@ impl ControllerSteps {
             (Order::ReadState, Answer::State(state)) => self.controller_hangs(state, around),
             (Order::ReadState, _) => self.controller_hangs(ControllerState::default(), around),
             (Order::ReadAllPorts, answer) => {
-                if let Some((port, failure)) = self.failed_try.take() {
-                    let state = match answer {
-                        Answer::Ports(states) => states
-                            .get(usize::from(port) - 1)
-                            .copied()
-                            .unwrap_or_default(),
-                        _ => self.ports[usize::from(port)].state,
-                    };
-                    let port = self.port_number(Way::to_port(port));
-                    around
-                        .findings
-                        .device_failed(port, failure, state, around.now);
-                }
+                let states = match answer {
+                    Answer::Ports(states) => states,
+                    _ => &[],
+                };
+                self.own_ports_told(states, around);
             }
             (Order::ResetPort { .. }, answer) => self.answer_try(answer, around),
             _ => {}
+        }
+    }
+
+    /// The states of all its own ports right after a try there failed, or a hub in use. They belong
+    /// on the photo, and say whether the device is still there.
+    fn own_ports_told(&mut self, states: &[PortState], around: &mut Around) {
+        for port in self.port_numbers() {
+            let known = self.ports[usize::from(port)];
+            let told = states.get(usize::from(port) - 1).copied();
+            let state = told.unwrap_or(known.state);
+            let failed = self.failed_try.take_if(|(failed, _)| *failed == port);
+            if let Some((_, failure)) = failed {
+                let number = self.port_number(Way::to_port(port));
+                around
+                    .findings
+                    .device_failed(number, failure, state, around.now);
+            }
+            let was_changed = state.has_device_news() && !known.is_change_known;
+            let is_there = state.has_device() && !was_changed;
+            self.doubt_ends(Way::to_port(port), is_there, around.now);
         }
     }
 
@@ -1051,6 +1150,10 @@ impl ControllerSteps {
     /// The state of a port was told, by the controller or by a hub. Finds out whether something was
     /// plugged in or pulled out.
     fn port_told(&mut self, way: Way, state: PortState, around: &mut Around) {
+        let is_being_reset = self
+            .trying
+            .as_ref()
+            .is_some_and(|steps| steps.way == way && steps.is_port_being_reset());
         let Some(known) = self.port_mut(way) else {
             return; // A hub's port that was empty and still is.
         };
@@ -1060,17 +1163,26 @@ impl ControllerSteps {
         let was_switched_off = way.hub().is_some() && known.state.is_on() && !state.is_on();
         let was_changed = state.has_device_news() && !known.is_change_known || was_switched_off;
         known.state = state;
-        if let Some(steps) = &mut self.trying
-            && steps.way == way
-            && steps.is_port_being_reset()
-        {
+        if is_being_reset {
             // The reset itself may make the device come and go.
-            return steps.port_changed(state, around.now);
+            known.left_in_reset |= was_changed || !state.has_device();
+            if let Some(steps) = &mut self.trying {
+                steps.port_changed(state, around.now);
+            }
+            return;
         }
-        if had_device && (was_changed || !state.has_device()) {
+        let has_left = had_device && (was_changed || !state.has_device());
+        let has_come = state.has_device() && (was_changed || !had_device);
+        if has_left {
             self.device_left(way, around);
         }
-        if state.has_device() && (was_changed || !had_device) {
+        // A hub is only heard after it was asked. What the controller tells of its own ports by
+        // itself may be older than the failure, so that a device is still there is not certain then.
+        let is_there = state.has_device() && !has_left && !has_come;
+        if way.hub().is_some() || !is_there {
+            self.doubt_ends(way, is_there, around.now);
+        }
+        if has_come {
             self.device_came(way, around);
         }
     }
@@ -1089,10 +1201,14 @@ impl ControllerSteps {
             return;
         };
         if now.saturating_sub(known.left_at) >= SAME_DEVICE {
-            known.failed_tries = 0;
+            known.forget_failures();
         }
         known.is_settled = known.failed_tries >= MOST_TRIES;
-        known.not_before = if was_expected { now } else { now + STEADY };
+        known.not_before = if was_expected {
+            now
+        } else {
+            now + known.steady_time()
+        };
         if !known.is_settled {
             around.findings.device_came(number);
         }
@@ -1122,6 +1238,12 @@ impl ControllerSteps {
     fn end_slot(&mut self, place: Place, around: &mut Around) {
         if self.keyboard_way(place).is_some() {
             around.keys.let_go_of_all(self.key_source(place));
+        }
+        let Slot { way, hub, .. } = self.slots[usize::from(place.0)];
+        if hub.is_some_and(|hub| around.now >= hub.ready_since + WORKS_WELL)
+            && let Some(known) = self.port_mut(way)
+        {
+            known.forget_failures();
         }
         let slot = &mut self.slots[usize::from(place.0)];
         slot.is_over = true;
@@ -1153,6 +1275,9 @@ impl ControllerSteps {
                 .findings
                 .change_device(self.port_number(way), |device| device.is_listed = true);
             let place = self.free_place()?;
+            if let Some(known) = self.port_mut(way) {
+                known.left_in_reset = false;
+            }
             self.trying = Some(DeviceSteps::new(
                 (way, state),
                 self.translator_for(way),
@@ -1200,7 +1325,9 @@ impl ControllerSteps {
             return None;
         }
         self.known_ports()
-            .filter(|(_, known)| known.is_waiting() && known.not_before <= now)
+            .filter(|(_, known)| {
+                known.is_waiting() && !known.is_in_doubt && known.not_before <= now
+            })
             .min_by_key(|(way, known)| {
                 (known.has_hung, known.failed_tries, self.is_usb_3_port(*way))
             })
@@ -1259,7 +1386,11 @@ impl ControllerSteps {
                     .findings
                     .device_result(port, DeviceResult::Hub { port_count }, now);
                 self.last_port_news = now;
-                self.settle(way);
+                // Its failed tries are only forgotten once it has worked for a while.
+                if let Some(known) = self.port_mut(way) {
+                    known.is_settled = true;
+                    known.broken_off = 0;
+                }
             }
             Progress::NotReadable => {
                 let result = if kinds.may_have_keyboard() {
@@ -1293,15 +1424,16 @@ impl ControllerSteps {
                     let state = self.port(way).state;
                     around.findings.device_failed(port, failure, state, now);
                 }
-                if let Some(known) = self.port_mut(way)
-                    && failure.reason == Reason::PortDidNotComeBack
-                    && !known.state.has_device()
-                {
-                    known.left_at = now;
+                if let Some(known) = self.port_mut(way) {
+                    if !is_gone && !known.state.has_device() {
+                        known.left_at = now; // It left while its port was being reset.
+                    }
+                    if is_gone {
+                        known.count_broken_off_try(now);
+                    }
                 }
-                // One that was pulled out and is there again is another device.
                 if !is_gone {
-                    self.count_failed_try(way, now);
+                    self.doubt(way);
                 }
             }
         }
@@ -1313,18 +1445,33 @@ impl ControllerSteps {
     fn settle(&mut self, way: Way) {
         if let Some(known) = self.port_mut(way) {
             known.is_settled = true;
+            known.forget_failures();
         }
     }
 
-    /// One more try of the device in a port has failed. The next one comes after a rest, if there is
-    /// one.
-    fn count_failed_try(&mut self, way: Way, now: Moment) {
+    /// A device has failed. Whether that counts is only known once its port was asked if the device
+    /// is still there. If the port is a hub's, it is switched off meanwhile.
+    fn doubt(&mut self, way: Way) {
         if let Some(known) = self.port_mut(way) {
-            known.failed_tries += 1;
-            known.is_settled = known.failed_tries >= MOST_TRIES;
-            known.not_before = now + REST_BEFORE_NEXT_TRY;
+            known.is_in_doubt = true;
         }
+        self.ask_hub_about(way);
         self.switch_hub_port_off(way);
+    }
+
+    /// The port of a device that had failed was asked. If the device is still there and never left,
+    /// the try has failed. Else it broke off.
+    fn doubt_ends(&mut self, way: Way, is_there: bool, now: Moment) {
+        if let Some(known) = self.port_mut(way)
+            && known.is_in_doubt
+        {
+            known.is_in_doubt = false;
+            if is_there && !known.left_in_reset {
+                known.count_failed_try(now);
+            } else {
+                known.count_broken_off_try(now);
+            }
+        }
     }
 
     /// A device whose number goes back now, if there is one. What is behind a hub goes before the hub.
@@ -1334,9 +1481,10 @@ impl ControllerSteps {
             .zip(&mut self.slots)
             .filter(|(_, slot)| slot.is_over)
             .min_by_key(|(_, slot)| Reverse(slot.way.length()))?;
-        let device = slot.device;
+        let Slot { device, way, .. } = *slot;
         *slot = Slot {
             is_held: true,
+            way,
             ..Slot::EMPTY
         };
         Some((Place(place), device))
@@ -1378,7 +1526,7 @@ impl ControllerSteps {
         let slot = &mut self.slots[usize::from(place.0)];
         slot.failures += 1;
         if slot.failures > MOST_READING_FAILURES {
-            self.reading_failed(place, Reason::of_code(code), around);
+            self.reading_failed(place, Cause::of_code(code), around);
         } else {
             slot.repair = Repair::TellDevice(around.now + REST_BEFORE_READING_ON);
             around.keys.reading_stopped(self.key_source(place));
@@ -1417,10 +1565,10 @@ impl ControllerSteps {
             (Repair::TellDevice(_), Answer::Refused(_)) => Repair::ClearControlChannel,
             (Repair::TellDevice(_) | Repair::ClearControlChannel, _) => Repair::ReadOn,
             (Repair::ReadOn, Answer::Refused(code)) => {
-                return self.reading_failed(place, Reason::of_code(code), around);
+                return self.reading_failed(place, Cause::of_code(code), around);
             }
             (Repair::ReadOn, Answer::NotPossible(why)) => {
-                return self.reading_failed(place, Reason::of_kernel(why), around);
+                return self.reading_failed(place, Reason::of_kernel(why).into(), around);
             }
             (Repair::ReadOn | Repair::None, _) => Repair::None,
         };
@@ -1428,32 +1576,35 @@ impl ControllerSteps {
 
     /// Nothing more is expected from a keyboard. The others go on. A hub that says nothing any more
     /// is tried anew.
-    fn reading_failed(&mut self, place: Place, reason: Reason, around: &mut Around) {
+    fn reading_failed(&mut self, place: Place, cause: Cause, around: &mut Around) {
         let way = self.slots[usize::from(place.0)].way;
         if self.keyboard_way(place).is_some() {
             around
                 .findings
-                .reading_failed(self.port_number(way), reason);
+                .reading_failed(self.port_number(way), cause.reason);
             self.end_slot(place, around);
             self.switch_hub_port_off(way);
         } else if self.is_read(place) {
-            self.hub_failed(place, reason, around);
+            self.hub_failed(place, cause, around);
         }
     }
 
     /// A hub in use has failed. It counts like a failed try, and is tried anew if there is one left.
-    fn hub_gives_up(&mut self, place: Place, reason: Reason, around: &mut Around) {
+    fn hub_gives_up(&mut self, place: Place, cause: Cause, around: &mut Around) {
         let way = self.slots[usize::from(place.0)].way;
         self.end_slot(place, around);
         let failure = Failure {
             step: ASKING_FOR_PORTS,
-            reason,
-            code: None,
+            reason: cause.reason,
+            code: cause.code,
         };
         let state = self.port(way).state;
         around
             .findings
             .device_failed(self.port_number(way), failure, state, around.now);
-        self.count_failed_try(way, around.now);
+        if let Some(known) = self.port_mut(way) {
+            known.left_in_reset = false; // What happened before it was ready does not count.
+        }
+        self.doubt(way);
     }
 }

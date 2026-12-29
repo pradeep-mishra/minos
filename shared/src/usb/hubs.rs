@@ -183,6 +183,36 @@ impl HubPortState {
     }
 }
 
+/// The state of a hub itself ("wHubStatus" and "wHubChange", tables 11-19 and 11-20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HubState {
+    /// Whether more flows than may flow in all its ports together. Then none of them has power.
+    pub(super) has_too_much_current: bool,
+    /// What has changed since that was last cleared, one bit for each.
+    pub(super) news: u16,
+}
+
+impl HubState {
+    /// More flows than may flow. The bit has the same place in the state and in the news.
+    const TOO_MUCH_CURRENT: u16 = 1 << 1;
+    /// The changes there are: of its own power, and of the current.
+    const ALL_NEWS: u16 = 0b11;
+
+    /// Reads the four bytes a hub answers with. Nothing if there are not four.
+    pub(super) fn read(bytes: &[u8]) -> Option<HubState> {
+        let &[state_low, state_high, news_low, news_high] = bytes else {
+            return None;
+        };
+        Some(HubState {
+            has_too_much_current: u16::from_le_bytes([state_low, state_high])
+                & Self::TOO_MUCH_CURRENT
+                != 0,
+            // Bits without a meaning cannot be cleared, so they must not count.
+            news: u16::from_le_bytes([news_low, news_high]) & Self::ALL_NEWS,
+        })
+    }
+}
+
 /// The ports a hub's report names (11.12.4). Bit 0 stands for the hub itself, here port 0.
 pub(super) fn ports_in_report(bytes: &[u8], port_count: u8) -> PortSet {
     let mut ports = PortSet::EMPTY;

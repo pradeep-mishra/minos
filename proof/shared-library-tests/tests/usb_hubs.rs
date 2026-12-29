@@ -634,6 +634,192 @@ fn a_port_the_hub_switches_off_by_itself_is_begun_anew() {
 }
 
 #[test]
+fn a_hub_that_draws_too_much_gets_no_power_before_that_is_over() {
+    // The played hub stops the test if one of its ports is switched on too early (11.12.5).
+    for (time, reports_every) in [(5, 32), (300, 32), (5000, 255), (100, 255)] {
+        let mut pc = pc_with(hub_with(Device::legion_keyboard())).with_screen(1280, 800);
+        pc.controller().hub_behind(&[2]).reports_every = reports_every;
+        pc.run_to_prompt();
+        pc.controller().hub_behind(&[2]).hub_draws_too_much();
+        pc.run_for(time);
+        assert_types(&mut pc, &[6], B, "b");
+        pc.controller().hub_behind(&[2]).hub_draws_no_more();
+        pc.run_for(LIMIT);
+        assert_types(&mut pc, &[2, 1], A, "a");
+        assert_eq!(
+            hubs_told(&mut pc)
+                .iter()
+                .filter(|hubs| hubs.route == 0)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_hub_that_wants_to_be_asked_every_four_seconds_is_asked_more_often() {
+    // The longest interval there is for 480 Mb/s: 2 to the 15th times 0.125 ms (table 9-13).
+    let mut slow = hub_with(Device::legion_keyboard());
+    *slow
+        .parts
+        .last_mut()
+        .expect("the interval is the last byte") = 255;
+    let mut pc = pc_with(slow);
+    pc.run_to_prompt();
+    pc.run_for(500);
+    for port in [2, 3, 4] {
+        let now = pc.now;
+        let another = Device::slow_keyboard();
+        pc.controller().plug_into_hub(&[2, port], &another, now);
+        pc.run_for(LIMIT);
+        assert_types(&mut pc, &[2, port], A, "a");
+    }
+}
+
+#[test]
+fn a_hub_that_fails_in_use_says_why_and_with_which_number() {
+    // Numbers of table 6-90 of the controller's standard, words of screens.md. 36 is said when a
+    // hub was translating.
+    for (wrong, code, words) in [
+        (Wrong::Code(4), " 4", "the connection broke"),
+        (Wrong::Code(36), " 36", "the connection broke"),
+        (Wrong::Code(6), " 6", "the device refused"),
+        (Wrong::Code(8), " 8", "the controller refused"),
+        (Wrong::Silence, "", "no answer in time"),
+    ] {
+        let mut controller = controller_with(&[(2, hub_with(Device::legion_keyboard()))]);
+        controller.goes_wrong(usize::MAX, wrong, asks_for_state);
+        let mut pc = pc_of(controller).with_screen(1280, 800);
+        pc.run_to_finish();
+        let screen = pc.read().words.join("\n");
+        let failed = format!("Failed{code}, port ");
+        assert!(screen.contains(&failed), "{failed}: {screen}");
+        let why = format!("asking for its ports: {words}");
+        assert!(screen.contains(&why), "{why}: {screen}");
+    }
+    // The same if it is not a question that goes wrong, but its news.
+    let mut pc = pc_with(Device::hub(Speed::High, vec![None])).with_screen(1280, 800);
+    pc.run_for(1500);
+    for _ in 0..12 {
+        if pc.controller().device_behind(&[2]).reads {
+            pc.controller().stop_reading(2, 4);
+        }
+        pc.run_for(150);
+        if pc.read().words.join("\n").contains("Failed 4, port ") {
+            return;
+        }
+    }
+    panic!("{}", pc.read().words.join("\n"));
+}
+
+#[test]
+fn a_reset_whose_answer_broke_disturbs_nobody() {
+    // The hub resets the port, but that it does so is lost. By the next address the device would
+    // listen, together with another one (9.1.1.4), were its port not switched off. That ends the
+    // reset too (11.5.1.4), so nothing switches the port on again.
+    let two = vec![
+        Some(Device::legion_keyboard()),
+        Some(Device::slow_keyboard()),
+    ];
+    let mut controller = controller_with(&[(2, Device::hub(Speed::High, two))]);
+    controller.goes_wrong(1, Wrong::Code(4), |order| {
+        matches!(order, Order::Tell { request, .. } if *request == [0x23, 3, 4, 0, 1, 0, 0, 0])
+    });
+    let mut pc = pc_of(controller);
+    pc.run_to_prompt();
+    assert_types(&mut pc, &[2, 1], A, "a");
+    assert_types(&mut pc, &[2, 2], B, "b");
+}
+
+/// The step shown while an order was under way, for the first order of this kind from now on.
+#[track_caller]
+fn step_of(pc: &mut Pc, which: impl Fn(&Order) -> bool) -> String {
+    let before = pc.controller().orders.len();
+    for _ in 0..LIMIT {
+        pc.look();
+        let new = &pc.controllers[0].orders[before..];
+        if new.last().is_some_and(|(_, order)| which(order)) {
+            let step = pc.minos.step_under_way();
+            return step.expect("a step is under way").to_string();
+        }
+    }
+    panic!("no such order");
+}
+
+#[test]
+fn every_order_shows_what_it_is_for() {
+    let hub = Device::hub(Speed::High, vec![Some(Device::slow_keyboard()), None]);
+    let mut pc = pc_with(hub);
+    pc.run_to_prompt();
+    pc.run_for(500);
+    assert_eq!(pc.minos.step_under_way(), None);
+
+    // A message that breaks while the hub translates: the light, then the hub forgets it.
+    let its_place = pc.controller().device_behind(&[2, 1]).place;
+    let is_its_light = move |order: &Order| {
+        is_request(order, 9)
+            && matches!(order, Order::Tell { place, .. } if Some(*place) == its_place)
+    };
+    pc.controller().goes_wrong(1, Wrong::Code(4), is_its_light);
+    let caps_lock = [0, 0, 0x39, 0, 0, 0, 0, 0];
+    pc.controller().send_behind(&[2, 1], &caps_lock);
+    assert_eq!(
+        step_of(&mut pc, is_its_light),
+        "Port 1-2.1: setting its lights"
+    );
+    assert_eq!(
+        step_of(&mut pc, |order| matches!(
+            order,
+            Order::ForgetMessage { .. }
+        )),
+        "Port 1-2: asking for its ports"
+    );
+    assert_eq!(
+        step_of(&mut pc, |order| matches!(order, Order::ClearRefusal { .. })),
+        "Port 1-2.1: setting its lights"
+    );
+    pc.run_for(500);
+    assert_eq!(pc.minos.step_under_way(), None);
+
+    // A keyboard whose keys stopped.
+    pc.controller().stop_reading(6, 4);
+    for which in [
+        (|order: &Order| is_request(order, 1)) as fn(&Order) -> bool,
+        |order| matches!(order, Order::ClearKeyChannel { .. }),
+    ] {
+        assert_eq!(step_of(&mut pc, which), "Port 1-6: opening its key channel");
+    }
+
+    // One that is pulled out: first the hub is asked, then its number goes back.
+    pc.run_for(500);
+    pc.controller().pull_out_of_hub(&[2, 1]);
+    assert_eq!(
+        step_of(&mut pc, asks_for_state),
+        "Port 1-2: asking for its ports"
+    );
+    assert_eq!(
+        step_of(&mut pc, |order| matches!(order, Order::GiveBack { .. })),
+        "Port 1-2.1: giving back its number"
+    );
+
+    // And a port that gets its power back.
+    pc.run_for(500);
+    pc.controller().hub_behind(&[2]).draws_too_much(2);
+    pc.run_for(200);
+    pc.controller().hub_behind(&[2]).draws_no_more(2);
+    let powers = |order: &Order| {
+        matches!(
+            order,
+            Order::Tell {
+                request: [0x23, 3, 8, ..],
+                ..
+            }
+        )
+    };
+    assert_eq!(step_of(&mut pc, powers), "Port 1-2: switching its ports on");
+}
+
+#[test]
 fn a_hub_whose_news_stopped_is_heard_again() {
     let mut pc = pc_with(hub_with(Device::legion_keyboard()));
     pc.run_to_prompt();
@@ -681,7 +867,9 @@ fn the_steps_of_a_hub_have_words_of_their_own() {
         [
             "choosing its setup",
             "asking for its ports",
-            "switching its ports on"
+            "switching its ports on",
+            // Now it is in use, and is asked for the state of its port.
+            "asking for its ports"
         ]
     );
 }
@@ -701,5 +889,157 @@ fn what_is_no_keyboard_makes_room_before_a_hub_does() {
     pc.run_to_finish();
     let words = pc.read().words.join("\n");
     assert!(words.contains("more devices are left out."), "{words}");
-    assert!(words.contains("A hub with 1 port"), "{words}");
+    let row = words.lines().find(|row| row.contains("A hub with"));
+    let row = row.expect("the hub has a row").trim_end();
+    assert!(row.ends_with("A hub with 1 port"), "{row}");
+}
+
+// Plugged in and pulled out so quickly that the tries break off.
+
+/// How long a plug stays in, and how long it stays out, in rounds that end each try somewhere else.
+fn quick_rounds() -> impl Iterator<Item = (Moment, Moment)> {
+    let stays_in = (100..=260).step_by(20).chain([500, 900]);
+    stays_in.flat_map(|time| [50, 300].map(|out| (time, out)))
+}
+
+/// Pulls something out and plugs it in again, eight times, and leaves it in for good.
+fn go_in_and_out(pc: &mut Pc, path: &[u8], (stays_in, stays_out): (Moment, Moment)) {
+    for _ in 0..8 {
+        let device = match path {
+            [port] => pc.controller().pull_out(*port),
+            _ => pc.controller().pull_out_of_hub(path),
+        };
+        pc.run_for(stays_out);
+        let now = pc.now;
+        match path {
+            [port] => pc.controller().plug_in(*port, &device, now),
+            _ => pc.controller().plug_into_hub(path, &device, now),
+        }
+        pc.run_for(stays_in);
+    }
+}
+
+#[test]
+fn a_keyboard_that_goes_in_and_out_of_a_hub_quickly_types_once_it_stays() {
+    // How often a hub may tell its news: 255 ms is the slowest (table 11-12).
+    for (speed, reports_every) in [(Speed::High, 255), (Speed::High, 32), (Speed::Full, 12)] {
+        for (stays_in, stays_out) in quick_rounds() {
+            let mut devices = vec![None; 4];
+            devices[0] = Some(Device::legion_keyboard());
+            let mut pc = pc_with(Device::hub(speed, devices));
+            pc.controller().hub_behind(&[2]).reports_every = reports_every;
+            pc.run_to_prompt();
+            go_in_and_out(&mut pc, &[2, 1], (stays_in, stays_out));
+            pc.run_for(LIMIT - stays_in);
+            let is_ready = pc.controller().device_behind(&[2, 1]).reads;
+            assert!(
+                is_ready,
+                "{stays_in} ms in, {stays_out} ms out, a report every {reports_every} ms"
+            );
+            assert_types(&mut pc, &[2, 1], A, "a");
+        }
+    }
+}
+
+#[test]
+fn a_hub_and_a_keyboard_straight_on_the_pc_go_in_and_out_quickly_too() {
+    // The keyboard is behind the hub at the end of the way.
+    for path in [&[2][..], &[2, 1]] {
+        for times in quick_rounds() {
+            let mut pc = pc_with(hub_with(hub_with(Device::legion_keyboard())));
+            pc.controller().hub_behind(&[2]).reports_every = 255;
+            pc.run_to_prompt();
+            pc.run_for(500);
+            go_in_and_out(&mut pc, path, times);
+            pc.run_for(2 * LIMIT);
+            let is_ready = pc.controller().device_behind(&[2, 1, 1]).reads;
+            assert!(is_ready, "{path:?}, (in, out): {times:?}");
+        }
+    }
+    for times in quick_rounds() {
+        let mut pc = pc_with(Device::legion_keyboard());
+        pc.run_to_prompt();
+        go_in_and_out(&mut pc, &[2], times);
+        pc.run_for(LIMIT - times.0);
+        let is_ready = pc.controller().device_behind(&[2]).reads;
+        assert!(is_ready, "(in, out): {times:?}");
+    }
+}
+
+#[test]
+fn a_device_that_drops_off_at_each_reset_is_given_up() {
+    // It comes back by itself, straight on the PC or behind a hub, and never gets further.
+    for path in [&[2][..], &[2, 1]] {
+        for stays_away in [5, 50, 300] {
+            let resets_it = |order: &Order| match order {
+                Order::ResetPort { port: 2 } => path.len() == 1,
+                Order::Tell { request, .. } => *request == [0x23, 3, 4, 0, 1, 0, 0, 0],
+                _ => false,
+            };
+            let mut pc = if path.len() == 1 {
+                pc_with(Device::mouse())
+            } else {
+                pc_with(hub_with(Device::mouse()))
+            };
+            // The first reset with one port in the way is that of the hub itself.
+            let mut resets = 0;
+            while pc.now < 25_000 {
+                pc.run_for(1);
+                let seen = pc.controller().orders_like(resets_it).len();
+                if seen > resets {
+                    resets = seen;
+                    pc.run_for(5);
+                    let device = match path {
+                        [port] => pc.controller().pull_out(*port),
+                        _ => pc.controller().pull_out_of_hub(path),
+                    };
+                    pc.run_for(stays_away);
+                    let now = pc.now;
+                    match path {
+                        [port] => pc.controller().plug_in(*port, &device, now),
+                        _ => pc.controller().plug_into_hub(path, &device, now),
+                    }
+                }
+                if resets > 20 {
+                    break;
+                }
+            }
+            assert!(
+                (3..=6).contains(&resets),
+                "{path:?}: reset {resets} times, {stays_away} ms away each time"
+            );
+            assert_types(&mut pc, &[6], B, "b");
+        }
+    }
+}
+
+#[test]
+fn a_hub_that_falters_now_and_then_is_not_given_up() {
+    let mut controller = controller_with(&[(2, hub_with(Device::legion_keyboard()))]);
+    // It leaves a question about port 4 without an answer, once each time something is plugged in
+    // there, and tells its news of that port again when it was begun anew.
+    let falls_silent = std::rc::Rc::new(std::cell::Cell::new(false));
+    let asked = falls_silent.clone();
+    controller.goes_wrong(usize::MAX, Wrong::Silence, move |order| {
+        asks_for_state(order) && asked.replace(false)
+    });
+    let mut pc = pc_of(controller);
+    pc.run_to_prompt();
+    for time in 1..=8 {
+        pc.round = 5;
+        pc.run_for(20_000);
+        falls_silent.set(true);
+        let now = pc.now;
+        pc.controller()
+            .plug_into_hub(&[2, 4], &Device::mouse(), now);
+        pc.run_for(500 + LIMIT);
+        assert!(!falls_silent.get());
+        assert!(
+            pc.controller().device_behind(&[2, 1]).reads,
+            "given up after {time} times"
+        );
+        assert_types(&mut pc, &[2, 1], A, "a");
+        pc.controller().pull_out_of_hub(&[2, 4]);
+        pc.run_for(500);
+    }
 }

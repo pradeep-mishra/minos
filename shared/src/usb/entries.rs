@@ -78,11 +78,6 @@ impl PortState {
         self.0 & Self::RESET_NEWS != 0
     }
 
-    /// Whether anything has changed since the news were last cleared.
-    pub(super) fn has_any_news(self) -> bool {
-        self.0 & Self::ALL_NEWS != 0
-    }
-
     /// The same state, but the port is off.
     pub(super) fn switched_off(self) -> PortState {
         PortState(self.0 & !Self::IS_ON)

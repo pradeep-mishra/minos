@@ -863,6 +863,16 @@ impl UsbDecisions {
             && !self.controllers.iter().any(ControllerSteps::is_taking_back)
     }
 
+    /// Whether all was tried and no order is under way, so that there is no step to show. The light
+    /// of a keyboard, for one, is set long after all was tried.
+    fn is_between_steps(&self, now: Moment) -> bool {
+        self.is_all_tried(now)
+            && !self
+                .controllers
+                .iter()
+                .any(ControllerSteps::has_order_under_way)
+    }
+
     /// Whether the test copy has finished looking: all is tried and no port has changed for 2
     /// seconds, or the 30 seconds are over.
     pub fn has_finished(&self, now: Moment) -> bool {
@@ -879,7 +889,7 @@ impl UsbDecisions {
         }
         let step = if self.findings.is_finished() {
             None
-        } else if self.is_all_tried(now) {
+        } else if self.is_between_steps(now) {
             Some(Step {
                 subject: StepSubject::AllPorts,
                 words: "listening for late devices",
@@ -890,9 +900,10 @@ impl UsbDecisions {
         self.drawn.draw(screen, &mut self.findings, step);
     }
 
-    /// The step under way, for the crash screen. None once all has been tried.
+    /// The step under way, for the crash screen. None once all has been tried, unless an order is
+    /// under way all the same.
     pub fn step_under_way(&self) -> Option<Step> {
         self.last_step
-            .filter(|_| !self.is_all_tried(self.last_look))
+            .filter(|_| !self.is_between_steps(self.last_look))
     }
 }

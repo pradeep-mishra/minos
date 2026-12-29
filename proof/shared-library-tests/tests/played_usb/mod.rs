@@ -56,7 +56,7 @@ pub struct Device {
     /// Whether it leaves every question without an answer.
     answers_nothing: bool,
     /// The memory it was given.
-    place: Option<Place>,
+    pub place: Option<Place>,
     /// Its number at the controller.
     number: u8,
     /// Its port is on since then.
@@ -70,7 +70,7 @@ pub struct Device {
     /// Which requests it has carried out, in order.
     pub told: Vec<[u8; 8]>,
     /// Whether the empty reports were handed over.
-    reads: bool,
+    pub reads: bool,
     /// Whether its control channel is halted after something went wrong there.
     is_halted: bool,
     /// Whether a question to it was taken back, so that it must be left alone.
@@ -974,8 +974,23 @@ impl Controller {
                 self.device_at(place).is_halted = false;
                 Reply::Done
             }
-            Order::OpenKeyChannel { place, channel, .. } => {
-                self.device_at(place).open_channel = Some(channel);
+            Order::OpenKeyChannel {
+                place,
+                channel,
+                interval,
+                speed,
+                ..
+            } => {
+                let device = self.device_at(place);
+                device.open_channel = Some(channel);
+                if let Some(hub) = &mut device.hub {
+                    // Thousandths of a second, or a power of two of eighths of them, counted from 1
+                    // (USB 2.0, table 9-13).
+                    hub.asked_every = match speed {
+                        Speed::Low | Speed::Full => Moment::from(interval),
+                        Speed::High | Speed::Super => (1 << (interval.min(16) - 1)) / 8,
+                    };
+                }
                 Reply::Done
             }
             Order::HandOverReports { place } => {

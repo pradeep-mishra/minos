@@ -248,7 +248,7 @@ What stands out on the screen, with a `>` before it, is what failed or where min
 | Result | Meaning |
 |---|---|
 | `Ready as a keyboard` | It types. Its row further down counts what comes from it. |
-| `A hub with 4 ports` | Keyboards can hang on it. `1-2.1` is port 1 of the hub in port `1-2`. |
+| `A hub with 4 ports` | Keyboards can hang on it. `1-2.1` is port 1 of the hub in port `1-2`. A USB 3 hub shows twice: once like this, and once as `No keyboard`. |
 | `No keyboard` | Something else, such as the stick. |
 | `May be a keyboard` | It does not offer the simple form of data that minos reads. |
 | `Failed` | The row below names the step and the reason. |

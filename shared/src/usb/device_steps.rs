@@ -131,11 +131,11 @@ impl Stage {
     fn words(self, is_hub: bool) -> &'static str {
         match self {
             Stage::AskForPorts | Stage::SayItIsHub => ASKING_FOR_PORTS,
-            Stage::SwitchPortOn { .. } => "switching its ports on",
+            Stage::SwitchPortOn { .. } => SWITCHING_PORTS_ON,
             // A hub has no keys. What its channel brings is news about its ports, and opening it is
             // the first half of what its setup takes.
             Stage::OpenKeyChannel if is_hub => "choosing its setup",
-            Stage::HandOverReports if is_hub => "switching its ports on",
+            Stage::HandOverReports if is_hub => SWITCHING_PORTS_ON,
             Stage::ResetPort | Stage::PortComesBack { .. } => "resetting the port",
             Stage::AskForNumber => "asking for a device number",
             Stage::GiveAddress => "giving it an address",
@@ -143,19 +143,30 @@ impl Stage {
             Stage::SetMessageSize => "setting its message size",
             Stage::AskWhatItIs => "asking what it is",
             Stage::AskForLengthOfParts | Stage::AskForParts { .. } => "asking for its parts",
-            Stage::OpenKeyChannel => "opening its key channel",
+            Stage::OpenKeyChannel => OPENING_KEY_CHANNEL,
             Stage::ChooseSetup => "choosing its setup",
             Stage::AskForSimpleForm => "asking for the simple form",
             Stage::AskForChangesOnly | Stage::ClearAfterChangesOnly => "asking for changes only",
-            Stage::SetLights | Stage::ClearAfterLights | Stage::HandOverReports => {
-                "setting its lights"
-            }
+            Stage::SetLights | Stage::ClearAfterLights | Stage::HandOverReports => SETTING_LIGHTS,
         }
     }
 }
 
 /// The words while minos asks a hub for its ports, also for the whole time it is in use.
 pub(super) const ASKING_FOR_PORTS: &str = "asking for its ports";
+/// The words while a hub's ports get their power, also when they get it back.
+pub(super) const SWITCHING_PORTS_ON: &str = "switching its ports on";
+/// The words while the channel for a keyboard's keys is made ready, also after it stopped.
+pub(super) const OPENING_KEY_CHANNEL: &str = "opening its key channel";
+/// The words while a keyboard is told about its lights, also while it is in use.
+pub(super) const SETTING_LIGHTS: &str = "setting its lights";
+
+/// The longest time between two looks for a hub's news that minos accepts, as a hub of 480 Mb/s
+/// would say it ("bInterval", USB 2.0, table 9-13): 2 to the 11th times 125 millionths of a second,
+/// a quarter of a second. Some ask for the longest there is, 4 seconds, and a keyboard plugged into
+/// one would be noticed as late as that. A device may be asked more often than it wants (5.7.4). The
+/// slower hubs cannot even ask for more than a quarter of a second.
+const LONGEST_HUB_INTERVAL: u8 = 12;
 
 /// What a try has come to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,7 +366,11 @@ impl DeviceSteps {
                 channel: key_part.channel,
                 size: key_part.size,
                 burst: key_part.burst,
-                interval: key_part.interval,
+                interval: if self.is_hub() && self.speed == Some(Speed::High) {
+                    key_part.interval.min(LONGEST_HUB_INTERVAL)
+                } else {
+                    key_part.interval
+                },
                 speed: self.known_speed(),
             },
             // "SET_CONFIGURATION" (USB 2.0, 9.4.7).

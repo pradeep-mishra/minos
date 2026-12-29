@@ -19,6 +19,8 @@ const DEVICE_NEWS: u16 = 1 << 0;
 const ON_NEWS: u16 = 1 << 1;
 const CURRENT_NEWS: u16 = 1 << 3;
 const RESET_NEWS: u16 = 1 << 4;
+/// Too much flows in the hub as a whole: in its state, and in its news (tables 11-19 and 11-20).
+const HUB_CURRENT: u16 = 1 << 1;
 
 /// The part of a device that makes it a hub.
 #[derive(Clone, Debug)]
@@ -31,8 +33,13 @@ pub struct Hub {
     pub reports_every: Moment,
     /// How long the reset of a port takes, 10 to 20 ms by the standard. None: it never ends.
     pub reset_takes: Option<Moment>,
+    /// How often the controller asks it, as minos has told it.
+    pub(super) asked_every: Moment,
     /// When it may report next.
     next_report: Moment,
+    /// Its own state, and what has changed ("wHubStatus" and "wHubChange").
+    state: u16,
+    news: u16,
 }
 
 /// One of them.
@@ -76,7 +83,10 @@ impl Hub {
             ports: ports.collect(),
             reports_every: 32,
             reset_takes: Some(15),
+            asked_every: 0,
             next_report: 0,
+            state: 0,
+            news: 0,
         }
     }
 
@@ -88,7 +98,10 @@ impl Hub {
         });
         Hub {
             ports: ports.collect(),
+            asked_every: 0,
             next_report: 0,
+            state: 0,
+            news: 0,
             ..self.clone()
         }
     }
@@ -107,7 +120,9 @@ impl Hub {
                 let length = length.min(self.description.len());
                 Ok(self.description[..length].to_vec())
             }
-            [0xa0, 0, 0, 0, 0, 0, 4, 0] => Ok(vec![0; 4]),
+            [0xa0, 0, 0, 0, 0, 0, 4, 0] => {
+                Ok([self.state.to_le_bytes(), self.news.to_le_bytes()].concat())
+            }
             [0xa3, 0, 0, 0, port, 0, 4, 0] => {
                 let port = self.port(port)?;
                 Ok([port.state.to_le_bytes(), port.news.to_le_bytes()].concat())
@@ -122,7 +137,17 @@ impl Hub {
         match request {
             // Its translator forgets a message. The controller has looked at this one already.
             [0x23, 8, _, _, 1, 0, 0, 0] => {}
+            // Of its own two news, the second is about the current (table 11-17).
+            [0x20, 1, 1, 0, 0, 0, 0, 0] => {
+                assert_ne!(self.news & HUB_CURRENT, 0, "clears what has not changed");
+                self.news &= !HUB_CURRENT;
+            }
             [0x23, 3, 8, 0, port, 0, 0, 0] => {
+                assert_eq!(
+                    self.state & HUB_CURRENT,
+                    0,
+                    "power for port {port} while the hub draws too much (11.12.5)"
+                );
                 let port = self.port(port)?;
                 if port.state & HAS_POWER == 0 {
                     port.state |= HAS_POWER;
@@ -140,7 +165,9 @@ impl Hub {
             }
             [0x23, 1, 1, 0, port, 0, 0, 0] => {
                 let port = self.port(port)?;
-                port.state &= !IS_ON;
+                // That ends a reset under way, too (11.5.1.4).
+                port.state &= !(IS_ON | IS_BEING_RESET);
+                port.reset_ends = None;
                 port.device = port.device.as_ref().map(Device::unplugged);
             }
             [0x23, 1, news @ 16..=20, 0, port, 0, 0, 0] => {
@@ -162,6 +189,7 @@ impl Hub {
     /// listens: a bit for each port with news (11.12.4).
     pub(super) fn pass_time(&mut self, now: Moment, has_listener: bool) -> Option<Vec<u8>> {
         let mut report = vec![0; self.ports.len() / 8 + 1];
+        report[0] = u8::from(self.news != 0); // Bit 0 stands for the hub itself.
         for (port, one) in (1..).zip(&mut self.ports) {
             if one.shows_up.is_some_and(|time| now >= time)
                 && let Some(device) = &one.device
@@ -189,7 +217,7 @@ impl Hub {
         }
         let has_news = report.iter().any(|byte| *byte != 0);
         (has_news && has_listener && now >= self.next_report).then(|| {
-            self.next_report = now + self.reports_every;
+            self.next_report = now + self.reports_every.max(self.asked_every);
             report
         })
     }
@@ -227,6 +255,27 @@ impl Hub {
         port.state = TOO_MUCH_CURRENT;
         port.news |= CURRENT_NEWS | DEVICE_NEWS;
         port.device = port.device.as_ref().map(Device::unplugged);
+    }
+
+    /// Too much flows in all ports together: the hub takes the power from each.
+    pub fn hub_draws_too_much(&mut self) {
+        self.state |= HUB_CURRENT;
+        self.news |= HUB_CURRENT;
+        for port in &mut self.ports {
+            if port.state & HAS_DEVICE != 0 {
+                port.news |= DEVICE_NEWS;
+            }
+            port.state = 0;
+            port.reset_ends = None;
+            port.shows_up = None;
+            port.device = port.device.as_ref().map(Device::unplugged);
+        }
+    }
+
+    /// That is over.
+    pub fn hub_draws_no_more(&mut self) {
+        self.state &= !HUB_CURRENT;
+        self.news |= HUB_CURRENT;
     }
 
     /// That is over. The power stays off until the hub is told to switch it on.

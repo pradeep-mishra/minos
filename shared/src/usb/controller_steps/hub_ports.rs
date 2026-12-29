@@ -9,9 +9,9 @@
 //! The numbers in brackets are sections of the USB 2.0 standard, if nothing else is said.
 
 use super::super::entries::{PortState, Translator};
-use super::super::hubs::{self, HubFacts, HubPortState, Switch};
+use super::super::hubs::{self, HubFacts, HubPortState, HubState, Switch};
 use super::super::{Answer, Moment, Order, Place, PortSet, Speed, Way};
-use super::{Around, ControllerSteps, DeviceSteps, For, Port, Reason, Slot};
+use super::{Around, Cause, ControllerSteps, DeviceSteps, For, Port, Reason, Slot};
 
 /// How many ports of hubs with something in them minos remembers. That is as many as there are
 /// places for devices, twice, so that ports that were used before are not forgotten too soon.
@@ -51,6 +51,12 @@ pub(super) struct Hub {
     ports_to_ask: PortSet,
     /// The ports that must be switched off, because the device in them failed.
     ports_to_switch_off: PortSet,
+    /// The ports that have lost their power and must get it back.
+    ports_to_power: PortSet,
+    /// Whether too much flows in the hub as a whole. Until that is over, its ports get no power.
+    is_overloaded: bool,
+    /// Since when it is in use.
+    pub(super) ready_since: Moment,
     /// They are not asked before this moment: the power of its ports is not good yet.
     not_before: Moment,
     /// When it was asked last, and for which port, so that each port and each hub has its turn.
@@ -73,6 +79,9 @@ impl Hub {
             translates: speed == Some(Speed::High),
             ports_to_ask,
             ports_to_switch_off: PortSet::EMPTY,
+            ports_to_power: PortSet::EMPTY,
+            is_overloaded: false,
+            ready_since: now,
             // One more, since a moment leaves out parts of a thousandth of a second.
             not_before: now + facts.power_time + 1,
             asked_last: (now, 0),
@@ -86,11 +95,24 @@ impl Hub {
         !self.ports_to_ask.is_empty()
             || !self.ports_to_switch_off.is_empty()
             || self.must_clear_refusal
+            || self.next_port_to_power().is_some()
+    }
+
+    /// The next port to give its power back. Too much may flow in the hub as a whole, and that must
+    /// be over first (11.12.5). So the hub itself is asked before: port 0.
+    fn next_port_to_power(&self) -> Option<u8> {
+        self.ports_to_power
+            .first()
+            .filter(|_| !self.is_overloaded && !self.ports_to_ask.contains(0))
     }
 
     /// The next port to ask for its state: the first after the one asked last, or else the first.
+    /// The hub itself comes before its ports, unless it was the last.
     fn next_port(&self) -> Option<u8> {
         let (_, last) = self.asked_last;
+        if last != 0 && self.ports_to_ask.contains(0) {
+            return Some(0);
+        }
         let mut ports = self.ports_to_ask.iter();
         ports
             .find(|port| *port > last)
@@ -108,10 +130,13 @@ pub(super) struct Look {
     port: u8,
     /// The port's state.
     state: PortState,
+    /// Whether there were any news.
+    had_news: bool,
     /// The news the hub has not been told of yet.
     news_left: u16,
-    /// Whether the port must get its power back.
-    wants_power: bool,
+    /// Whether the port has lost its power and may have it back. Of the hub itself: whether too much
+    /// flows.
+    is_without_power: bool,
 }
 
 /// What a hub is asked or told.
@@ -121,8 +146,8 @@ pub(super) enum HubQuestion {
     State(u8),
     /// That one of the news of the look under way has been heard, by the place of its bit.
     ClearNews(u8),
-    /// To give the port of the look under way its power back.
-    PowerAgain,
+    /// To give a port its power back.
+    PowerAgain(u8),
     /// To switch a port off.
     SwitchOff(u8),
     /// To reset the port of the device being tried.
@@ -242,6 +267,15 @@ impl ControllerSteps {
         }
     }
 
+    /// Asks a hub for the state of one of its ports when its turn comes.
+    pub(super) fn ask_hub_about(&mut self, way: Way) {
+        if let Some(place) = way.hub().and_then(|hub| self.hub_at(hub))
+            && let Some(hub) = self.hub_mut(place)
+        {
+            hub.ports_to_ask.add(way.last());
+        }
+    }
+
     /// The device in a port has failed. If the port is a hub's, it must be switched off, or the
     /// device would go on listening on a wire it shares with others: to the address it had, which
     /// another device may get next, or to address 0, on which every new one is spoken to.
@@ -286,28 +320,22 @@ impl ControllerSteps {
         }
 
         if let Some(look) = self.look {
-            let (question, request) = if look.news_left != 0 {
-                let place = look.news_left.trailing_zeros() as u8;
-                (
-                    HubQuestion::ClearNews(place),
-                    hubs::clear_news(look.port, place),
-                )
-            } else {
-                (
-                    HubQuestion::PowerAgain,
-                    hubs::switch_on(Switch::Power, look.port),
-                )
-            };
-            return Some(tell_hub(look.hub, question, request));
+            let news = look.news_left.trailing_zeros() as u8;
+            let request = hubs::clear_news(look.port, news);
+            return Some(tell_hub(look.hub, HubQuestion::ClearNews(news), request));
         }
 
-        let (place, port) = places_of(&self.slots)
-            .find_map(|(place, slot)| Some((place, slot.hub?.ports_to_switch_off.first()?)))?;
-        Some(tell_hub(
-            place,
-            HubQuestion::SwitchOff(port),
-            hubs::switch_port_off(port),
-        ))
+        let mut hubs = places_of(&self.slots).filter_map(|(place, slot)| Some((place, slot.hub?)));
+        hubs.find_map(|(place, hub)| {
+            let (question, request) = if let Some(port) = hub.ports_to_switch_off.first() {
+                (HubQuestion::SwitchOff(port), hubs::switch_port_off(port))
+            } else {
+                let port = hub.next_port_to_power()?;
+                let request = hubs::switch_on(Switch::Power, port);
+                (HubQuestion::PowerAgain(port), request)
+            };
+            Some(tell_hub(place, question, request))
+        })
     }
 
     /// The next hub to ask about a port. The one that has not been asked for the longest time comes
@@ -374,27 +402,42 @@ impl ControllerSteps {
                 return;
             }
             (HubQuestion::ClearRefusal, Answer::Refused(code)) => {
-                return self.hub_failed(place, Reason::of_code(code), around);
+                return self.hub_failed(place, Cause::of_code(code), around);
             }
             (_, Answer::Refused(code)) => {
                 hub.must_clear_refusal = true;
-                Some(Reason::of_code(code))
+                Some(Cause::of_code(code))
             }
             (_, Answer::NotPossible(why)) => {
-                return self.hub_failed(place, Reason::of_kernel(why), around);
+                return self.hub_failed(place, Reason::of_kernel(why).into(), around);
             }
+            (HubQuestion::State(0), Answer::Bytes(bytes)) => match HubState::read(bytes) {
+                Some(told) => {
+                    self.look = Some(Look {
+                        hub: place,
+                        port: 0,
+                        state: PortState::default(),
+                        had_news: told.news != 0,
+                        news_left: told.news,
+                        is_without_power: told.has_too_much_current,
+                    });
+                    None
+                }
+                None => Some(Reason::Senseless.into()),
+            },
             (HubQuestion::State(port), Answer::Bytes(bytes)) => match HubPortState::read(bytes) {
                 Some(told) => {
                     self.look = Some(Look {
                         hub: place,
                         port,
                         state: told.as_port_state(),
+                        had_news: told.news != 0,
                         news_left: told.news,
-                        wants_power: port != 0 && told.wants_power(),
+                        is_without_power: told.wants_power(),
                     });
                     None
                 }
-                None => Some(Reason::Senseless),
+                None => Some(Reason::Senseless.into()),
             },
             (HubQuestion::ClearNews(bit), _) => {
                 self.look = look.map(|look| Look {
@@ -403,11 +446,9 @@ impl ControllerSteps {
                 });
                 None
             }
-            (HubQuestion::PowerAgain, _) => {
-                self.look = look.map(|look| Look {
-                    wants_power: false,
-                    ..look
-                });
+            (HubQuestion::PowerAgain(port), _) => {
+                hub.ports_to_power.remove(port);
+                self.look = look;
                 None
             }
             (HubQuestion::SwitchOff(port), _) => {
@@ -424,18 +465,18 @@ impl ControllerSteps {
                 self.look = look;
                 None
             }
-            (HubQuestion::State(_), _) => Some(Reason::Senseless),
+            (HubQuestion::State(_), _) => Some(Reason::Senseless.into()),
             (HubQuestion::ResetPort | HubQuestion::ForgetMessage, _) => {
                 self.look = look;
                 None
             }
         };
-        if let Some(reason) = problem {
+        if let Some(cause) = problem {
             // A look that was broken off is begun anew: what it asked about is still to be asked.
             if let Some(hub) = self.hub_mut(place) {
                 hub.failures += 1;
                 if hub.failures > MOST_FAILURES {
-                    self.hub_failed(place, reason, around);
+                    self.hub_failed(place, cause, around);
                 } else if let Some(look) = look {
                     hub.ports_to_ask.add(look.port);
                 }
@@ -447,11 +488,11 @@ impl ControllerSteps {
 
     /// Ends the look under way, if the hub has been told everything: now the port's state counts.
     fn end_look(&mut self, around: &mut Around) {
-        let is_over = |look: &mut Look| look.news_left == 0 && !look.wants_power;
+        let is_over = |look: &mut Look| look.news_left == 0;
         let Some(look) = self.look.take_if(is_over) else {
             return;
         };
-        let has_news = look.state.has_any_news();
+        let has_news = look.had_news;
         let Some(hub) = self.hub_mut(look.hub) else {
             return;
         };
@@ -465,6 +506,14 @@ impl ControllerSteps {
             for port in 1..=hub.port_count {
                 hub.ports_to_ask.add(port);
             }
+        }
+        if look.port == 0 {
+            hub.is_overloaded = look.is_without_power;
+        } else if look.is_without_power {
+            hub.ports_to_power.add(look.port);
+            hub.ports_to_ask.add(0);
+        } else {
+            hub.ports_to_power.remove(look.port);
         }
         let way = self.slots[usize::from(look.hub.0)].way;
         if let Some(port) = way.behind(look.port).filter(|_| look.port != 0) {
@@ -480,10 +529,10 @@ impl ControllerSteps {
 
     /// A hub is silent, or refuses again and again. Whatever is behind it is as good as pulled out,
     /// and the hub itself is tried anew, as often as any device.
-    pub(super) fn hub_failed(&mut self, place: Place, reason: Reason, around: &mut Around) {
+    pub(super) fn hub_failed(&mut self, place: Place, cause: Cause, around: &mut Around) {
         let way = self.slots[usize::from(place.0)].way;
         self.everything_behind_left(way, around);
-        self.hub_gives_up(place, reason, around);
+        self.hub_gives_up(place, cause, around);
     }
 
     /// Everything behind a hub is gone.
