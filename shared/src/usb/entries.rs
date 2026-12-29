@@ -16,8 +16,6 @@ pub const CONTROL_CHANNEL: u8 = 1;
 pub mod code {
     /// All went well.
     pub const SUCCESS: u8 = 1;
-    /// The order does not fit the state the channel is in ("context state error").
-    pub const WRONG_STATE: u8 = 19;
     /// Fewer bytes came than there was room for ("short packet"). That is a good answer: a device
     /// may always send less (4.10.1.1).
     pub const FEWER_BYTES: u8 = 13;
