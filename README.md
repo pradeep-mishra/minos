@@ -1,6 +1,6 @@
 # minos
 
-**A small operating system, written from scratch in Rust and made to be read.**
+**A small operating system, written from scratch in Rust.**
 
 There is no Linux underneath, nor any other system. A PC starts minos straight from a USB stick: its
 own bootloader loads its own kernel, which draws every letter on the screen itself and has its own
