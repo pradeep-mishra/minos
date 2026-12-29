@@ -26,6 +26,11 @@ START = "## Start it"
 
 def git(*words):
     """Asks git about the project, and gives the lines of its answer."""
+    if not (PROJECT / ".git").exists():
+        raise Failure(
+            "This folder was not made by git clone, and the checks and the recording need what "
+            'that keeps.\nGet minos as the README says under "Get the code", and run this there.'
+        )
     result = run_command(["git", "-C", str(PROJECT), *words], errors=None)
     if result.returncode != 0:
         raise Failure(f"git {' '.join(words)} failed.")
@@ -58,13 +63,14 @@ class Run:
 
     def __init__(self):
         """Copies the project as it stands into a new folder outside it."""
+        names = git("ls-files", "--cached", "--others", "--exclude-standard")
         self.folder = Path(tempfile.mkdtemp(prefix="minos-proof-"))
         self.project = self.folder / "minos"
         self.lock = threading.Lock()
         self.cargo_lock = threading.Lock()
         self.built_image = None
         self.folders = 0
-        for name in git("ls-files", "--cached", "--others", "--exclude-standard"):
+        for name in names:
             if (PROJECT / name).is_file():
                 (self.project / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(PROJECT / name, self.project / name)

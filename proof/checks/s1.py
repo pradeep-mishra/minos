@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import random
 import re
 import struct
 
@@ -22,6 +23,7 @@ from kit.screen import (
     prompt,
     read,
 )
+from record import SCALE
 
 OPENING = [
     line(("minos", TYPED)),
@@ -428,11 +430,22 @@ def readme(run, evidence):
         """The text under a heading."""
         return text.partition(f"\n## {heading}\n")[2].partition("\n## ")[0]
 
+    place = text.find("\n## Get the code\n")
+    if not 0 < place < text.find("\n## Build it\n"):
+        raise Failure("The README does not say how to get the code before it says how to build it.")
+    if "(#get-the-code)" not in text.partition("\n## ")[0]:
+        raise Failure("The README's opening does not point to the part on getting the code.")
     tools, _, only_for_checks = section("Install the tools").partition("Only the checks")
     phrases_in_order = {
+        "getting the code": (
+            section("Get the code"),
+            ["git clone https://github.com/pradeep-mishra/minos.git", "cd minos"],
+        ),
         "the tools to build and start minos": (
             tools,
             [
+                "Git",
+                "xcode-select --install",
                 "rustup.rs",
                 "rustup target add x86_64-unknown-uefi x86_64-unknown-none",
                 "brew install qemu",
@@ -440,7 +453,7 @@ def readme(run, evidence):
         ),
         "the tools only the checks need": (
             only_for_checks,
-            ["Python 3", "Git", "Clippy", "rustfmt"],
+            ["Python 3", "Clippy", "rustfmt"],
         ),
         "the stick guide": (
             section("Put it on a USB stick"),
@@ -482,13 +495,14 @@ LARGEST_MOVING_PICTURE = 2_000_000
 @check(
     "readme-picture",
     "S1",
-    "the README opens with a moving picture that plays by itself",
+    "the README opens with a whole recording of minos that plays by itself",
     stage=Stage.ON_THE_MAC,
-    reached_by=("README.md", "pictures/", "proof/kit/gif.py"),
+    reached_by=("README.md", "pictures/", "proof/record.py", "proof/kit/gif.py"),
 )
 def readme_picture(run, evidence):
-    """Looks for the picture above the first heading, and through its file. What it shows is for the
-    reviewer to look at; `proof/record.py` makes it."""
+    """Looks for the picture above the first heading, then unpacks its file, which `proof/record.py`
+    makes, and reads every screen in it. It must begin with today's opening screen and show today's
+    list of commands, so an old recording fails."""
     top = (run.project / "README.md").read_text().partition("\n## ")[0]
     link = re.search(r"<img\b[^>]*>", top)
     if link is None:
@@ -503,18 +517,74 @@ def readme_picture(run, evidence):
     if not file.is_file():
         raise Failure(f"The README's picture is not in the project: {source}")
     contents = file.read_bytes()
-    found = gif.look_through(contents)
+    found = gif.look_through(contents, SCALE)
+    seconds = [stays for _, stays in found.moments]
     evidence.note("size in bytes", len(contents))
-    evidence.note("pictures", len(found.seconds))
-    evidence.note("seconds", round(sum(found.seconds), 2))
-    if len(found.seconds) < 2 or not all(found.seconds):
+    evidence.note("pictures", len(seconds))
+    evidence.note("seconds", round(sum(seconds), 2))
+    if len(seconds) < 2 or not all(seconds):
         raise Failure("The README's picture does not move.")
     if not found.plays_again:
         raise Failure("The README's picture does not begin again after its end.")
     if len(contents) > LARGEST_MOVING_PICTURE:
         raise Failure(f"The README's picture has {len(contents)} bytes, which is too many.")
 
+    # Only a screen of the firmware reads as none. A stray pixel on one of minos's is a failure.
+    screens = [read(picture) for picture, _ in found.moments]
+    if screens[0] is None or screens[0].rows != OPENING + [prompt(1)]:
+        raise Failure("The README's picture does not begin with the opening screen.")
+    first, last = len(OPENING) + 1, len(OPENING) + 1 + len(HELP_ANSWER)
+    if not any(screen and screen.rows[first:last] == HELP_ANSWER for screen in screens):
+        raise Failure("The README's picture does not show the list of commands as it is now.")
 
+
+@check(
+    "moving-picture-files",
+    "S1",
+    "what the kit writes into a GIF file comes out the same",
+    stage=Stage.ON_THE_MAC,
+    reached_by=("proof/kit/gif.py", "proof/kit/picture.py"),
+)
+def moving_picture_files(run, evidence):
+    """Writes pictures of noise and unpacks them. The short ones end at every point of the packing,
+    also where its codes have just got longer; the last is long enough to fill its table."""
+    noise = random.Random(1)
+    for width in [*range(1, 200), 20000]:
+        pictures = [
+            Picture(width, 1, b"".join(noise.choices([b"\0\0\0", b"abc", b"xyz"], k=width)))
+            for _ in range(2)
+        ]
+        written = gif.write([(0, pictures[0]), (1, pictures[1])], 3, SCALE)
+        try:
+            found = gif.look_through(written, SCALE)
+        except Failure as problem:
+            raise Failure(f"Pictures {width} pixels wide: {problem}") from None
+        if found.moments != [(pictures[0], 1), (pictures[1], 2)] or not found.plays_again:
+            raise Failure(f"Pictures {width} pixels wide do not come out as they went in.")
+
+
+@check(
+    "without-git",
+    "S1",
+    "a copy without Git's data is told to use git clone",
+    stage=Stage.ON_THE_MAC,
+    reached_by=("proof/",),
+)
+def without_git(run, evidence):
+    """The run's own copy has no data of Git, just like the ZIP file GitHub offers."""
+    for words in (["proof/record.py"], ["proof/verify.py", "--only", "readme"]):
+        folder = run.new_folder()
+        result = run.command(["env", f"TMPDIR={folder}", "python3", *words])
+        evidence.note(" ".join(words), result.stdout)
+        if result.returncode == 0 or "git clone" not in result.stdout:
+            raise Failure(f"{words[0]} does not say what is missing:\n{result.stdout}")
+        if "Traceback" in result.stdout or "fatal" in result.stdout:
+            raise Failure(f"{words[0]} says more than plain words:\n{result.stdout}")
+        expect_equal(f"What {words[0]} leaves behind", [], list(folder.iterdir()))
+
+
+OWNER = "Copyright (c) 2026 Pradeep Mishra"
+"""The line that names minos's owner."""
 LICENCE_SUM = "fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5"
 """The SHA-256 sum of the MIT licence's standard words, all after the line that names the owner,
 with single spaces between words."""
@@ -534,8 +604,7 @@ def licence(run, evidence):
         raise Failure("The project has no file LICENSE.")
     title, owner, words = file.read_text().split("\n\n", 2)
     expect_equal("The licence's title", "MIT License", title)
-    if not re.fullmatch(r"Copyright \(c\) \d{4} \S.*", owner):
-        raise Failure(f"The licence does not name its year and owner: {owner}")
+    expect_equal("The licence's owner", OWNER, owner)
     found = hashlib.sha256(" ".join(words.split()).encode()).hexdigest()
     expect_equal("The sum of the licence's words", LICENCE_SUM, found)
     if "](LICENSE)" not in (run.project / "README.md").read_text():

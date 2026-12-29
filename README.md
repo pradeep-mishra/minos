@@ -4,12 +4,14 @@ A small operating system that starts from a USB stick and gives you eleven comma
 its own bootloader and its own kernel, both written in Rust, and it is made to be read: the comments
 in the code explain how an operating system works.
 
-<img src="pictures/minos.gif" width="640" alt="minos on a dark red screen. After its opening words, someone types help, which lists the eleven commands, then echo Hello, World!, cpu, memory and devices. Each answer appears right below its command. At the end, reboot restarts the PC and minos is back at its opening screen.">
+<img src="pictures/minos.gif" width="640" alt="minos on a dark red screen. After its opening words, someone types help, which lists the eleven commands, then echo Hello, World!, cpu, memory and devices. Each answer appears right below its command. At the end, reboot restarts the PC. The emulator's firmware shows its own screen for a moment, and then minos is back at its opening screen.">
 
-*minos in QEMU, an emulator: a program that imitates a PC. Recorded as it ran, at its real speed.*
+*minos in QEMU, an emulator: a program that imitates a PC. Recorded as it ran, at its real speed. The
+black screen with the TianoCore logo, just before it begins again, is the emulator's own firmware.*
 
-- **Try it on a Mac.** [Install Rust and QEMU](#install-the-tools), then type `cargo run build` and
-  `cargo run start` in this folder. More under [Build it](#build-it) and [Start it](#start-it).
+- **Try it on a Mac.** [Install the tools](#install-the-tools), [get the code](#get-the-code) with
+  `git clone`, then type `cargo run build` and `cargo run start` in its folder. More under
+  [Build it](#build-it) and [Start it](#start-it).
 - **Start a real PC with it.** [Put it on a USB stick](#put-it-on-a-usb-stick). That erases the
   stick, so read the steps first.
 - **Read the code.** Begin with [`kernel/src/main.rs`](kernel/src/main.rs), the start of the kernel.
@@ -21,34 +23,50 @@ one inside, and all the commands work.
 
 ## Install the tools
 
-You need these to build and start minos on a Mac:
+You need these to get, build and start minos on a Mac:
 
-1. **Rust**, version 1.100 or later. Open [rustup.rs](https://rustup.rs), copy the one-line command
+1. **Git** and Apple's other command line tools. Type this in Terminal and choose Install:
+
+   ```
+   xcode-select --install
+   ```
+
+   If it says that they are already installed, go on.
+2. **Rust**, version 1.100 or later. Open [rustup.rs](https://rustup.rs), copy the one-line command
    into Terminal and accept the default choice. Then open a new Terminal window.
-2. **Rust's add-ons for PC programs:**
+3. **Rust's add-ons for PC programs:**
 
    ```
    rustup target add x86_64-unknown-uefi x86_64-unknown-none
    ```
 
-3. **QEMU**, the emulator. Install Homebrew from [brew.sh](https://brew.sh), then:
+4. **QEMU**, the emulator. Install Homebrew from [brew.sh](https://brew.sh), then:
 
    ```
    brew install qemu
    ```
 
-Only the checks and the recording near the end of this page need more: **Python 3** and **Git**, both
-from `xcode-select --install`, and, for the checks, Rust's own **Clippy** and **rustfmt**, from
+Only the checks and the recording near the end of this page need more: **Python 3**, which comes with
+Apple's tools above, and, for the checks, Rust's own **Clippy** and **rustfmt**, from
 `rustup component add clippy rustfmt`.
 
-## Build it
+## Get the code
 
-Open Terminal in this folder: type `cd` and a space, drag the folder onto the window and press
-Enter. Then:
+```
+git clone https://github.com/pradeep-mishra/minos.git
+cd minos
+```
+
+This makes a folder called `minos` and goes into it. Type all further commands there.
+
+## Build it
 
 ```
 cargo run build
 ```
+
+In a new Terminal window, go back to the folder first: type `cd` and a space, drag the folder `minos`
+onto the window and press Enter.
 
 The first time, this needs the internet. It ends with `The image is ready:` and the place of
 `image/minos.img`, the exact contents of a USB stick that starts minos.
@@ -135,6 +153,9 @@ The other four:
 - `clear` leaves only the prompt, at the top of the screen.
 - `reboot` says `Restarting this PC.` and minos starts afresh, with an empty history.
 - `shutdown` says `Switching this PC off.` and the emulator's window closes.
+
+Both also say what to do if nothing happens: hold the power button until the PC switches off. After
+`reboot`, then switch it on again.
 
 Good to know:
 
@@ -264,7 +285,7 @@ section says how to get out.
 | What you see | What to do |
 |---|---|
 | `command not found: cargo` | Open a new Terminal window. If it stays, install Rust. |
-| ``could not find `Cargo.toml` `` | Terminal is in another folder. Go to this one, as in "Build it". |
+| ``could not find `Cargo.toml` `` | Terminal is in another folder. Go to the folder `minos`, as in "Build it". |
 | `target may not be installed` | Run the `rustup target add` line from "Install the tools". |
 | ``failed to get `uefi-raw` as a dependency`` | The first build needs the internet. Connect, then build again. |
 | `is not supported by the following package` | Rust is older than 1.100. Run `rustup update`. |
@@ -334,7 +355,8 @@ and writes `pictures/minos.gif`.
 
 ## The font
 
-minos draws its letters with [Spleen](https://github.com/fcambus/spleen), a font by Frederic Cambus.
+minos draws its letters with the Spleen font, version 2.3.0, by Frederic Cambus:
+<https://github.com/fcambus/spleen>.
 
 ## Licence
 
