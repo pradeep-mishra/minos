@@ -62,11 +62,11 @@ pub fn switch_off_for_usb(
         let result = match task {
             Task::LeaveToGraphics => GuardResult::GraphicsOnly,
             Task::LeaveAlone => GuardResult::NotForUsb,
-            Task::SwitchOff if !is_on(before) => GuardResult::Off,
+            Task::SwitchOff if !memory_guard::is_on(before) => GuardResult::Off,
             Task::SwitchOff => {
                 registers.switch_off(waiting);
                 match registers.state() {
-                    after if is_on(after) => GuardResult::StillOn(after),
+                    after if memory_guard::is_on(after) => GuardResult::StillOn(after),
                     _ => GuardResult::SwitchedOff,
                 }
             }
@@ -81,14 +81,6 @@ pub fn switch_off_for_usb(
         .add_guards_left_out(guards.found - known.len());
     usb.show(screen);
 }
-
-/// Whether a guard keeps anything from the devices behind it.
-fn is_on(state: GuardState) -> bool {
-    state.status & GUARD != 0 || state.protects_memory
-}
-
-/// The switch for the guard itself, in its orders and in its state ("TE" and "TES").
-const GUARD: u32 = 1 << 31;
 
 /// The registers of one guard.
 struct Registers {
@@ -109,42 +101,32 @@ impl Registers {
         unsafe { ((self.base + register as u64) as *mut u32).write_volatile(value) };
     }
 
-    /// Whether this guard can keep a part of memory from every device. One that cannot has no such
-    /// register ("PLMR" and "PHMR").
-    fn can_protect_memory(&self) -> bool {
-        const LOW_OR_HIGH_PART: u32 = 0b11 << 5;
-        self.read(Register::Abilities) & LOW_OR_HIGH_PART != 0
-    }
-
     /// Its state now.
     fn state(&self) -> GuardState {
-        /// Whether memory is really kept from the devices at this moment ("PRS").
-        const PROTECTS_NOW: u32 = 1 << 0;
-        GuardState {
-            status: self.read(Register::State),
-            protects_memory: self.can_protect_memory()
-                && self.read(Register::Protection) & PROTECTS_NOW != 0,
-        }
+        let abilities = self.read(Register::Abilities);
+        // One that cannot keep memory from every device has no such register.
+        let protection =
+            memory_guard::can_protect_memory(abilities).then(|| self.read(Register::Protection));
+        memory_guard::state(self.read(Register::State), protection)
     }
 
     /// Switches the guard off: first the protected memory, then the guard itself, each waited for.
     fn switch_off(&self, waiting: &Waiting) {
-        /// The switch for protected memory ("EPM").
-        const PROTECT: u32 = 1 << 31;
-        /// Four bits of the state are no switches but say that something was done once: a new
-        /// table was taken, or old writes were sent on ("SRTP", "SFL", "WBF", "SIRTP"). Written as
-        /// 1 they would do it again.
-        const DONE_ONCE: u32 = 1 << 30 | 1 << 29 | 1 << 27 | 1 << 24;
-
         if self.state().protects_memory {
             let settings = self.read(Register::Protection);
-            self.write(Register::Protection, settings & !PROTECT);
+            let without = memory_guard::without_protection(settings);
+            self.write(Register::Protection, without);
             waiting.until(PATIENCE, || !self.state().protects_memory);
         }
-        let switched_on = self.read(Register::State) & !DONE_ONCE;
-        if switched_on & GUARD != 0 {
-            self.write(Register::Orders, switched_on & !GUARD);
-            waiting.until(PATIENCE, || self.read(Register::State) & GUARD == 0);
+        let status = self.read(Register::State);
+        if memory_guard::is_guarding(status) {
+            self.write(
+                Register::Orders,
+                memory_guard::order_to_stop_guarding(status),
+            );
+            waiting.until(PATIENCE, || {
+                !memory_guard::is_guarding(self.read(Register::State))
+            });
         }
     }
 }

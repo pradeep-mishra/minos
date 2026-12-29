@@ -11,7 +11,7 @@
 //! or makes no sense only means that fewer guards are found. The sections in brackets are those of
 //! the VT-d standard, version 4.0.
 
-use crate::usb::PciPlace;
+use crate::usb::{GuardState, PciPlace};
 
 /// The most guards minos looks at.
 pub const MOST_GUARDS: usize = 8;
@@ -169,4 +169,54 @@ fn read_device(entry: &[u8]) -> Option<PciPlace> {
         }),
         _ => None,
     }
+}
+
+// The guard's registers: what their bits mean, and what may be written.
+
+/// The switch for the guard itself, in its orders and in its state ("TE" and "TES", 11.4.4).
+const GUARDING: u32 = 1 << 31;
+
+/// Whether a guard can keep a part of memory from every device, by the lower half of what it says
+/// it can do ("PLMR" and "PHMR", 11.4.2). One that cannot has no register for it.
+pub fn can_protect_memory(abilities: u32) -> bool {
+    const LOW_OR_HIGH_PART: u32 = 0b11 << 5;
+    abilities & LOW_OR_HIGH_PART != 0
+}
+
+/// A guard's state, from its register for it and the one for protected memory, if it has that.
+pub fn state(status: u32, protection: Option<u32>) -> GuardState {
+    /// Whether memory is really kept from the devices at this moment ("PRS", 11.4.8.1).
+    const PROTECTS_NOW: u32 = 1 << 0;
+    GuardState {
+        status,
+        protects_memory: protection.is_some_and(|value| value & PROTECTS_NOW != 0),
+    }
+}
+
+/// Whether a guard keeps anything from the devices behind it.
+pub fn is_on(state: GuardState) -> bool {
+    is_guarding(state.status) || state.protects_memory
+}
+
+/// Whether the guard itself is on, by the register for its state.
+pub fn is_guarding(status: u32) -> bool {
+    status & GUARDING != 0
+}
+
+/// What to write so that no part of memory is kept from the devices any more, given what the
+/// register for protected memory holds (11.4.8.1).
+pub fn without_protection(protection: u32) -> u32 {
+    /// The switch for it ("EPM").
+    const PROTECT: u32 = 1 << 31;
+    protection & !PROTECT
+}
+
+/// The order that switches the guard itself off and leaves all else as it is, given its state
+/// (11.4.4.1).
+pub fn order_to_stop_guarding(status: u32) -> u32 {
+    /// Four bits of the state are no switches but say that something was done once: a new table was
+    /// taken, or old writes were sent on ("SRTP", "SFL", "WBF", "SIRTP"). Written as 1 they would
+    /// do it again.
+    const DONE_ONCE: u32 = 1 << 30 | 1 << 29 | 1 << 27 | 1 << 24;
+    status & !(DONE_ONCE | GUARDING)
 }

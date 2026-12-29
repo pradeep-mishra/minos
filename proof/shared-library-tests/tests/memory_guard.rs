@@ -1,7 +1,10 @@
 //! The PC's memory guards: reading the table that lists them, and which ones minos switches off.
 //! The tables are built here byte by byte, as VT-d 4.0 describes them in chapter 8.
 
-use shared::memory_guard::{Guards, MOST_GUARDS, MOST_NAMED_DEVICES, Task, read_table, task};
+use shared::memory_guard::{
+    Guards, MOST_GUARDS, MOST_NAMED_DEVICES, Task, can_protect_memory, is_on,
+    order_to_stop_guarding, read_table, state, task, without_protection,
+};
 use shared::usb::PciPlace;
 
 /// Where the Legion has its USB controller.
@@ -194,4 +197,45 @@ fn more_guards_and_devices_than_minos_has_room_for_are_counted_and_left() {
     assert_eq!(guards.found, MOST_GUARDS + 2);
     assert_eq!(guards.as_slice().len(), MOST_GUARDS);
     assert_eq!(guards.as_slice()[0].devices().len(), MOST_NAMED_DEVICES);
+}
+
+// The registers: 11.4.2, 11.4.4 and 11.4.8.1.
+
+#[test]
+fn a_guard_is_on_when_it_guards_or_protects_memory() {
+    let on = |status, protection| is_on(state(status, protection));
+    assert!(on(1 << 31, None), "it guards");
+    assert!(on(0, Some(1)), "it only protects memory");
+    assert!(!on(0, None));
+    // The switch for protected memory is set, but nothing is protected yet or any more.
+    assert!(!on(0, Some(1 << 31)));
+    // A table was taken, and the part about interrupts is on: neither stands before memory.
+    assert!(!on(1 << 30 | 1 << 25, Some(0)));
+}
+
+#[test]
+fn only_a_guard_with_a_low_or_a_high_part_can_protect_memory() {
+    assert!(can_protect_memory(1 << 5) && can_protect_memory(1 << 6));
+    assert!(!can_protect_memory(!(0b11 << 5)));
+}
+
+#[test]
+fn switching_a_guard_off_leaves_the_rest_and_repeats_nothing() {
+    // The guard is on, a table was taken, and the parts about interrupts (25) and about waiting
+    // orders (26) are on. Those two stay as they are.
+    let status = 1 << 31 | 1 << 30 | 1 << 26 | 1 << 25 | 1 << 24;
+    assert_eq!(order_to_stop_guarding(status), 1 << 26 | 1 << 25);
+    let every_bit = order_to_stop_guarding(u32::MAX);
+    for once_only in [30, 29, 27, 24] {
+        assert_eq!(
+            every_bit >> once_only & 1,
+            0,
+            "bit {once_only} would do it again"
+        );
+    }
+}
+
+#[test]
+fn protected_memory_goes_off_and_reserved_bits_stay() {
+    assert_eq!(without_protection(1 << 31 | 1 << 7 | 1), 1 << 7 | 1);
 }
