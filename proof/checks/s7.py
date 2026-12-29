@@ -87,11 +87,21 @@ def usb_other_keys(run, evidence):
     s2.other_keys(RunOnUsb(run), evidence)
 
 
-LOOKS_AT_THE_WAIT = 20
-"""How often `usb-held-keys` tries to look in time before it gives up."""
+QUARTER_SECOND = (0.25, 0.45)
+"""When `usb-held-keys` looks for the first time at a line whose key is held, in seconds after the
+key went down, and when that look would be too late to say anything about the wait. The key must
+have typed once by then and not again."""
+WITHIN_A_SECOND = (0.95, 1)
+"""The same for its second look. The key must repeat within 1 second, so only what stands there
+before the second is over counts. A PC that repeats later has nothing to show yet."""
+TRIES_TO_LOOK_IN_TIME = 20
+"""How often it tries to make both looks in time before it gives up."""
 
 
-@s7_check("usb-held-keys", "a key held on USB waits, repeats 10 to 30 times a second, and stops")
+@s7_check(
+    "usb-held-keys",
+    "a key held on USB waits, repeats within 1 second, 10 to 30 times a second, and stops",
+)
 def usb_held_keys(run, evidence):
     """The emulated USB keyboard says once that the key is down, as a real one does. So minos itself
     must repeat it."""
@@ -101,25 +111,35 @@ def usb_held_keys(run, evidence):
         row = pc.wait_for_prompt(1).rows[-1].words
         return len(row) - len(prompt(1).words)
 
-    def letters_early():
-        """Presses the key and holds it. How many letters there are a quarter of a second later, in
-        a PC that stands still for the look. None if the Mac was too busy to stop it in time, or to
-        show the first letter by then: that says nothing about minos."""
+    def letters_at_both_looks():
+        """Presses the key and holds it. How many letters there are at each look. None if the Mac
+        was too busy to look in time, or to show even the first letter by the first look: that says
+        nothing about how long minos waits.
+
+        The PC stands still while its screen is read, and so does its clock. That time does not
+        count, so the key counts as pressed that much later."""
         pressed = time.monotonic()
         pc.send_key("m", True)
-        time.sleep(max(0, pressed + 0.25 - time.monotonic()))
-        pc.ask("stop")
-        passed = time.monotonic() - pressed
-        letters = length_now()
-        evidence.note("letters early", [f"{passed:.2f} s", letters])
-        pc.ask("cont")
-        return letters if passed < 0.45 and letters > 0 else None
+        found = []
+        for wanted, too_late in (QUARTER_SECOND, WITHIN_A_SECOND):
+            time.sleep(max(0, pressed + wanted - time.monotonic()))
+            pc.ask("stop")
+            stopped = time.monotonic()
+            passed = stopped - pressed
+            letters = length_now()
+            evidence.note("letters so far", [f"{passed:.3f} s", letters])
+            pressed += time.monotonic() - stopped
+            pc.ask("cont")
+            if passed >= too_late or letters == 0 and not found:
+                return None
+            found.append(letters)
+        return found
 
     with RunOnUsb(run).start(evidence) as pc:
         session = s2.Session(pc)
-        for _ in range(LOOKS_AT_THE_WAIT):
-            early = letters_early()
-            if early is not None:
+        for _ in range(TRIES_TO_LOOK_IN_TIME):
+            found = letters_at_both_looks()
+            if found is not None:
                 break
             pc.send_key("m", False)
             time.sleep(0.5)  # What was on its way when the key came up.
@@ -127,16 +147,16 @@ def usb_held_keys(run, evidence):
                 pc.press("backspace")
         else:
             raise Failure("The Mac was too busy to see how long a held key waits. Try again.")
+        early, in_time = found
         expect_equal("Letters after a quarter of a second", 1, early)
-        time.sleep(1)
+        if in_time < 2:
+            raise Failure("The held key did not repeat within a second.")
         first, began = length_now(), time.monotonic()
-        if first < 2:
-            raise Failure("The held key did not repeat within a second and a quarter.")
         time.sleep(2)
         second, ended = length_now(), time.monotonic()
         pc.send_key("m", False)
         rate = (second - first) / (ended - began)
-        evidence.note("letters", [early, first, second, f"{rate:.1f} a second"])
+        evidence.note("letters", [early, in_time, first, second, f"{rate:.1f} a second"])
         if not 10 <= rate <= 30:
             raise Failure(f"The held key repeated {rate:.1f} times a second.")
         time.sleep(0.2)  # What was on its way when the key came up.
