@@ -11,18 +11,29 @@ import time
 
 from checks import s2
 from checks.s1 import OPENING
-from checks.s7 import NO_KEYBOARD
+from checks.s7 import KEYBOARD_KIND, NO_KEYBOARD, STICK, readmes_controller
+from checks.s7_hardware import FIRST, changed
 from kit.checks import PROGRAMS, Failure, check, expect_equal
+from kit.debugging import STALLED, is_lights
 from kit.emulator import START_LIMIT
-from kit.screen import prompt
+from kit.screen import TYPED, prompt
 from kit.usb import (
     NO_PS2,
     OneKeyboard,
     device,
+    device_rows,
     displays,
+    finished_screen,
+    hub,
+    in_columns,
     keyboard,
+    keyboard_row,
+    lights_set,
+    plug_hub_in,
     plug_in,
     pull_out,
+    start_test_copy,
+    wait_until_finished,
 )
 
 REACHED_BY = PROGRAMS + (
@@ -30,8 +41,9 @@ REACHED_BY = PROGRAMS + (
     "proof/checks/s1.py",
     "proof/checks/s2.py",
     "proof/checks/s7.py",
+    "proof/checks/s7_hardware.py",
 )
-"""Files whose change can turn a check of this file. It uses what the other three know."""
+"""Files whose change can turn a check of this file. It uses what the other four know."""
 
 
 def s8_check(name, covers):
@@ -276,3 +288,265 @@ def usb_others_out_and_in(run, evidence):
         nothing_changes("minos's own stick was plugged in again")
         session.enter(s2.line("half"))
         session.keep("typing-goes-on")
+
+
+# Hubs. Behind one that is in the emulator's port 2, port 1 is called `2.1`.
+
+
+@s8_check(
+    "usb-behind-a-hub",
+    "keyboards behind a hub there at the start, one added later, and a second hub on the first",
+)
+def usb_behind_a_hub(run, evidence):
+    """A line is half typed on the PS/2 keyboard meanwhile, and nothing else on the screen changes."""
+    there = [*hub("hub", "2"), *keyboard("one", port="2.1"), *displays("two", "three")]
+    with run.start(evidence, *there) as pc:
+        session = s2.Session(pc)
+        session.type("echo half")
+        session.look()
+        types_in_time(session, evidence, "one", time.monotonic())
+        since = time.monotonic()
+        plug_in(pc, "two", port="2.8")
+        types_in_time(session, evidence, "two", since)
+        since = time.monotonic()
+        plug_hub_in(pc, "second", "2.3")
+        plug_in(pc, "three", port="2.3.4")
+        types_in_time(session, evidence, "three", since)
+        session.keep("hub-on-hub")
+        pull_out(pc, "three")
+        since = time.monotonic()
+        plug_in(pc, "three", port="2.5")
+        types_in_time(session, evidence, "three", since)
+        # Every kind of character, as on a keyboard straight on the PC.
+        session.pc = OneKeyboard(pc, "three")
+        session.type(" of it: ~!@#$%^&*()_+ QWERTY {}|")
+        session.pc = OneKeyboard(pc, "one")
+        session.type(' 0123456789 <>?":')
+        session.enter(s2.line('half of it: ~!@#$%^&*()_+ QWERTY {}| 0123456789 <>?":'))
+        session.keep("answered")
+
+
+@s8_check(
+    "usb-hub-out-and-in",
+    "a hub pulled out takes only its own keyboards away; in again, they type",
+)
+def usb_hub_out_and_in(run, evidence):
+    """One of them is behind a second hub, and holds a key when the first is pulled out."""
+    names = ("behind", "further")
+    straight = keyboard("straight", port="4")
+    with run.start(evidence, *straight, *displays(*names)) as pc:
+        session = s2.Session(pc)
+        session.type("echo half")
+        session.look()
+        for port in ("2", "3", "2"):
+            since = time.monotonic()
+            plug_hub_in(pc, "hub", port)
+            plug_in(pc, "behind", port=f"{port}.1")
+            types_in_time(session, evidence, "behind", since)
+            since = time.monotonic()
+            plug_hub_in(pc, "second", f"{port}.2")
+            plug_in(pc, "further", port=f"{port}.2.1")
+            types_in_time(session, evidence, "further", since)
+
+            OneKeyboard(pc, "further").send_key("m", True)
+            begin = prompt(1, session.typed + "mmm", "").words
+            pc.wait_for(
+                "the held key to repeat",
+                lambda screen, begin=begin: screen.rows[-1].words.startswith(begin),
+            )
+            pull_out(pc, "hub")
+            time.sleep(STILL_ON_THE_WAY)
+            row = pc.wait_for_prompt(1).rows[-1].words
+            before = session.typed
+            repeated = len(row) - len(prompt(1, before).words)
+            session.line_becomes(before + "m" * repeated)
+            time.sleep(1)
+            session.keep(f"no-more-from-port-{port}")
+            for session.pc in (OneKeyboard(pc, "straight"), pc):
+                session.expect_nothing_changed()
+            session.backspace(repeated)
+            session.look()
+        session.enter(s2.line("half"))
+        session.keep("the-others-go-on")
+
+
+@s8_check(
+    "usb-hub-50-times",
+    "a hub with a keyboard on it goes out and in 50 times, and takes no more memory than after 10",
+)
+def usb_hub_50_times(run, evidence):
+    """A device takes 16 KB. Were they never used again, the 80 more devices would show as 1 MB or
+    2."""
+    with run.start(evidence, *displays("usb")) as pc:
+        session = s2.Session(pc)
+
+        def rounds(count):
+            """Plugs both in and pulls the hub out so many times. The keyboard must type each time."""
+            for _ in range(count):
+                since = time.monotonic()
+                plug_hub_in(pc, "hub", "2")
+                plug_in(pc, "usb", port="2.1")
+                types_in_time(session, evidence, "usb", since)
+                pull_out(pc, "hub")
+
+        rounds(10)
+        after_10 = amounts(session)
+        rounds(40)
+        after_50 = amounts(session)
+        evidence.note("memory", [after_10, after_50])
+        expect_equal("What `memory` says", after_10, after_50)
+
+
+# The light for Caps Lock.
+
+
+@s8_check(
+    "usb-caps-lock-light",
+    "Caps Lock lights up on every USB keyboard, whichever one switched it, also on a later one",
+)
+def usb_caps_lock_light(run, evidence):
+    """What the emulator's record says each keyboard was told: 2 is on, 0 is off."""
+    folder = run.new_folder()
+    records = {name: folder / f"{name}.pcap" for name in ("one", "two", "later")}
+    words = [
+        *keyboard("one", port="2", pcap=records["one"]),
+        *hub("hub", "3"),
+        *keyboard("two", port="3.1", pcap=records["two"]),
+        *displays("later"),
+    ]
+    told = {"one": [0], "two": [0]}
+    with run.start(evidence, *words) as pc:
+        session = s2.Session(pc)
+
+        def expect_lights(after):
+            """Waits until each record says what it must."""
+            deadline = time.monotonic() + READY_LIMIT
+            while True:
+                seen = {name: lights_set(records[name]) for name in told}
+                if seen == told or time.monotonic() > deadline:
+                    break
+                time.sleep(0.05)
+            evidence.note(f"lights after {after}", seen)
+            expect_equal(f"What the keyboards were told of their lights after {after}", told, seen)
+
+        def caps_lock(keys, light, after):
+            """Presses it, and expects the light and what a letter then looks like."""
+            keys.press("caps_lock")
+            for lights in told.values():
+                lights.append(light)
+            expect_lights(after)
+            keys.press("a")
+            session.line_becomes(session.typed + ("A" if light else "a"))
+            session.look()
+
+        expect_lights("the start")
+        for name in ("one", "two"):
+            caps_lock(OneKeyboard(pc, name), 2, f"Caps Lock on {name}")
+            caps_lock(OneKeyboard(pc, name), 0, f"Caps Lock on {name} again")
+        caps_lock(pc, 2, "Caps Lock on PS/2")
+        plug_in(pc, "later", port="4", pcap=str(records["later"]))
+        told["later"] = [2]
+        time.sleep(READY_LIMIT)
+        expect_lights("one more was plugged in")
+        caps_lock(OneKeyboard(pc, "later"), 0, "Caps Lock on the later one")
+        caps_lock(pc, 2, "Caps Lock on PS/2 again")
+        session.keep("typed")
+
+
+@s8_check(
+    "usb-light-refused",
+    "a keyboard that refuses to be told about its light still types",
+)
+def usb_light_refused(run, evidence):
+    """The emulated one never does, so the controller's answer is changed to the number for a refusal
+    before minos reads it. That this happened is looked at too."""
+    refused = []
+
+    def change(_, asked):
+        """Refuses the light of the first keyboard."""
+        if asked.port == FIRST and is_lights(asked):
+            refused.append(asked.step)
+            return STALLED
+        return None
+
+    with changed(run, evidence, change, *keyboard("one"), *NO_PS2) as (pc, listener):
+        session = s2.Session(pc)
+        listener.end()
+        expect_equal("How often the light was refused", 1, len(refused))
+        session.pc = OneKeyboard(pc, "one")
+        session.echo("still here")
+        session.pc.press("caps_lock")
+        session.type("echo ")
+        session.line_becomes("ECHO ")
+        session.look()
+        session.pc.press("caps_lock")
+        session.backspace(5)
+        session.echo("and here")
+        session.keep("typed")
+
+
+# The USB test copy.
+
+
+@s8_check(
+    "usb-photo-hubs",
+    "test copy: hubs, and the keyboards behind them with the ports that lead there",
+)
+def usb_photo_hubs(run, evidence):
+    """And a keyboard and a hub plugged in once it has finished change nothing."""
+    words = [
+        *hub("hub", "2"),
+        *keyboard("one", port="2.1"),
+        *device("usb-mouse", port="2.2", usb_version=1),
+        *hub("second", "2.3"),
+        *keyboard("two", port="2.3.1"),
+        *hub("third", "2.3.8"),
+        *keyboard("three", port="2.3.8.4"),
+        *keyboard("straight", port="3"),
+        *displays("later"),
+        *s2.size_words(2560, 1600),  # On the README's screen not all of them have room.
+    ]
+    a_hub = ("0409:55aa", "full", "9.0.0", "A hub with 8 ports")
+    # A name of more than 8 letters has a row of its own, in both tables.
+    long_name = "1-6.3.8.4"
+    devices = [
+        *STICK,
+        *device_rows("1-6", *a_hub),
+        *device_rows("1-6.1", *KEYBOARD_KIND),
+        *device_rows("1-6.2", "0627:0001", "full", "3.1.2", "No keyboard"),
+        *device_rows("1-6.3", *a_hub),
+        *device_rows("1-6.3.1", *KEYBOARD_KIND),
+        *device_rows("1-6.3.8", *a_hub),
+        in_columns((0,), [long_name]),
+        *device_rows("", *KEYBOARD_KIND),
+        *device_rows("1-7", *KEYBOARD_KIND),
+    ]
+    with start_test_copy(run, evidence, *words) as pc:
+        controllers = readmes_controller([1, 6, 7])
+
+        def shows(name, **sent):
+            """Compares the whole screen: `sent` is what came from the keyboards."""
+            rows = [
+                keyboard_row("PS/2"),
+                keyboard_row("1-6.1", *sent.get("one", ())),
+                keyboard_row("1-6.3.1", *sent.get("two", ())),
+                in_columns((0,), [(long_name, TYPED)]),
+                keyboard_row("", *sent.get("three", ())),
+                keyboard_row("1-7"),
+            ]
+            pc.expect(name, finished_screen(controllers, devices, rows, ready=4))
+
+        wait_until_finished(pc)
+        shows("finished")
+        OneKeyboard(pc, "one").press("a")
+        shows("a", one=(2, "00 00 04 00 00 00 00 00", "a"))
+        OneKeyboard(pc, "three").press("b")
+        sent = {
+            "one": (2, "00 00 04 00 00 00 00 00", "a"),
+            "three": (2, "00 00 05 00 00 00 00 00", "b"),
+        }
+        shows("b", **sent)
+        plug_hub_in(pc, "late", "4")
+        plug_in(pc, "later", port="4.1")
+        time.sleep(3)
+        shows("nothing-is-added", **sent)

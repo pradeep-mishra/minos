@@ -516,7 +516,7 @@ def usb_photo_large(run, evidence):
         (keyboard("one"), KEYBOARD_KIND),
         (device("usb-mouse", usb_version=1), MOUSE),
         (device("usb-tablet"), ("0627:0001", "high", "3.0.0", "May be a keyboard")),
-        (device("usb-hub"), ("0409:55aa", "full", "9.0.0", "No keyboard")),
+        (device("usb-hub"), ("0409:55aa", "full", "9.0.0", "A hub with 8 ports")),
         (keyboard("two", speed=2), FASTER_KEYBOARD),
         (device("usb-wacom-tablet"), ("056a:0000", "full", "3.1.2", "No keyboard")),
         (device("usb-ccid"), CARD_READER),

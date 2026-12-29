@@ -74,6 +74,17 @@ def plug_in(pc, name, **settings):
     pc.ask("device_add", driver="usb-kbd", **words)
 
 
+def hub(name, port):
+    """Words that add a USB hub to a port, as the emulator counts them. Like most real ones it gives
+    its ports no power until it is told to."""
+    return device("usb-hub", **{"id": name, "port": port, "port-power": "on"})
+
+
+def plug_hub_in(pc, name, port):
+    """Plugs such a hub in while the PC runs."""
+    pc.ask("device_add", **{"driver": "usb-hub", "id": name, "port": port, "port-power": True})
+
+
 def pull_out(pc, name):
     """Pulls a device out while the PC runs."""
     pc.ask("device_del", id=name)
@@ -346,6 +357,13 @@ def requests_in(record):
 
 FIRST_QUESTION = bytes([0x80, 6, 0, 1, 0, 0, 8, 0])
 """minos's first request to any device: the first 8 bytes of its description."""
+
+
+def lights_set(record):
+    """What minos told a keyboard about its lights, in order: one byte each time, of which the bit
+    of the value 2 is Caps Lock (HID 1.11, 7.2.2 and B.1)."""
+    set_lights = bytes([0x21, 0x09, 0, 2, 0, 0, 1, 0])
+    return [sent[0] for request, sent in requests_of_minos(record) if request == set_lights]
 
 
 def requests_of_minos(record):
