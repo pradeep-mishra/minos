@@ -4,43 +4,69 @@ A small operating system that starts from a USB stick and gives you eleven comma
 its own bootloader and its own kernel, both written in Rust, and it is made to be read: the comments
 in the code explain how an operating system works.
 
-It runs on a 64-bit Intel or AMD PC that starts with UEFI, as nearly all PCs since 2012 do. On a Mac
-you try it in an emulator, a program that imitates such a PC.
+<img src="pictures/minos.gif" width="640" alt="minos on a dark red screen. After its opening words, someone types help, which lists the eleven commands, then echo Hello, World!, cpu, memory and devices. Each answer appears right below its command. At the end, reboot restarts the PC. The emulator's firmware shows its own screen for a moment, and then minos is back at its opening screen.">
 
-minos has been started on one real PC so far, a Lenovo Legion Pro 5 laptop. It started, but the
-laptop's own keyboard, which is a USB one inside, did not type. minos has its own USB keyboard driver
-since then. That driver has run only in the emulator yet.
+*minos in QEMU, an emulator: a program that imitates a PC. Recorded as it ran, at its real speed. The
+black screen with the TianoCore logo, just before it begins again, is the emulator's own firmware.*
+
+- **Try it on a Mac.** [Install the tools](#install-the-tools), [get the code](#get-the-code) with
+  `git clone`, then type `cargo run build` and `cargo run start` in its folder. More under
+  [Build it](#build-it) and [Start it](#start-it).
+- **Start a real PC with it.** [Put it on a USB stick](#put-it-on-a-usb-stick). That erases the
+  stick, so read the steps first.
+- **Read the code.** Begin with [`kernel/src/main.rs`](kernel/src/main.rs), the start of the kernel.
+  [How it is put together](#how-it-is-put-together) names the other parts.
+
+minos is made for 64-bit Intel and AMD PCs that start with UEFI, as nearly all PCs since 2012 do. One
+real PC has been tried so far, a Lenovo Legion Pro 5 laptop. There the laptop's own keyboard, a USB
+one inside, and all the commands work.
 
 ## Install the tools
 
-You need these to build and start minos on a Mac:
+You need these to get, build and start minos on a Mac:
 
-1. **Rust**, version 1.100 or later. Open [rustup.rs](https://rustup.rs), copy the one-line command
+1. **Git** and Apple's other command line tools. Type this in Terminal and choose Install:
+
+   ```
+   xcode-select --install
+   ```
+
+   If it says that they are already installed, go on.
+2. **Rust**, version 1.100 or later. Open [rustup.rs](https://rustup.rs), copy the one-line command
    into Terminal and accept the default choice. Then open a new Terminal window.
-2. **Rust's add-ons for PC programs:**
+3. **Rust's add-ons for PC programs:**
 
    ```
    rustup target add x86_64-unknown-uefi x86_64-unknown-none
    ```
 
-3. **QEMU**, the emulator. Install Homebrew from [brew.sh](https://brew.sh), then:
+4. **QEMU**, the emulator. Install Homebrew from [brew.sh](https://brew.sh), then:
 
    ```
    brew install qemu
    ```
 
-Only the checks at the end of this page need more: **Python 3** and **Git**, both from
-`xcode-select --install`, and Rust's own **Clippy** and **rustfmt**, from
+Only the checks and the recording near the end of this page need more: **Python 3**, which comes with
+Apple's tools above, and, for the checks, Rust's own **Clippy** and **rustfmt**, from
 `rustup component add clippy rustfmt`.
 
-## Build it
+## Get the code
 
-Open Terminal in this folder: type `cd` and a space, drag the folder onto the window and press
-Enter. Then:
+```
+git clone https://github.com/pradeep-mishra/minos.git
+cd minos
+```
+
+This makes a folder called `minos` and goes into it. Type all further commands there.
+
+## Build it
 
 ```
 cargo run build
 ```
+
+In a new Terminal window, go back to the folder first: type `cd` and a space, drag the folder `minos`
+onto the window and press Enter.
 
 The first time, this needs the internet. It ends with `The image is ready:` and the place of
 `image/minos.img`, the exact contents of a USB stick that starts minos.
@@ -128,6 +154,9 @@ The other four:
 - `reboot` says `Restarting this PC.` and minos starts afresh, with an empty history.
 - `shutdown` says `Switching this PC off.` and the emulator's window closes.
 
+Both also say what to do if nothing happens: hold the power button until the PC switches off. After
+`reboot`, then switch it on again.
+
 Good to know:
 
 - Commands are lower case.
@@ -214,7 +243,7 @@ C together to end the emulator. Then start again to try the next one.
 
 ## Put it on a USB stick
 
-These steps have worked once, up to minos's prompt on a Legion Pro 5 laptop.
+These steps have worked on one laptop, a Lenovo Legion Pro 5.
 
 **This erases everything on the stick.** minos itself never writes to a disk, neither the stick nor
 the PC's own.
@@ -256,7 +285,7 @@ section says how to get out.
 | What you see | What to do |
 |---|---|
 | `command not found: cargo` | Open a new Terminal window. If it stays, install Rust. |
-| ``could not find `Cargo.toml` `` | Terminal is in another folder. Go to this one, as in "Build it". |
+| ``could not find `Cargo.toml` `` | Terminal is in another folder. Go to the folder `minos`, as in "Build it". |
 | `target may not be installed` | Run the `rustup target add` line from "Install the tools". |
 | ``failed to get `uefi-raw` as a dependency`` | The first build needs the internet. Connect, then build again. |
 | `is not supported by the following package` | Rust is older than 1.100. Run `rustup update`. |
@@ -296,9 +325,10 @@ However you stop, take the stick out and turn Secure Boot back on. The laptop th
 | `kernel` | minos itself: the drivers, the prompt and the commands. |
 | `shared` | What both need, and everything that touches no hardware. |
 | `build-tool` | Runs on the Mac: builds the image and starts the emulator. |
-| `proof` | The checks. |
+| `proof` | The checks, and the program that records the moving picture above. |
+| `pictures` | That moving picture. |
 
-A good place to start reading is `kernel/src/main.rs`.
+A good place to start reading is [`kernel/src/main.rs`](kernel/src/main.rs).
 
 ## Check it
 
@@ -314,34 +344,20 @@ whose names end in `key-timing` or `startup-time`, five in all, wait for up to t
 `NOT MEASURED`, which does not count as passed. `clock-crosses-midnight` and `clock-keeps-time` do
 not wait, and can fail there.
 
+The moving picture at the top is made by a program too. After a change to minos, make it again:
+
+```
+python3 proof/record.py
+```
+
+This builds minos in a fresh folder, starts it in an emulator without a window, types the commands
+and writes `pictures/minos.gif`.
+
 ## The font
 
 minos draws its letters with the Spleen font, version 2.3.0, by Frederic Cambus:
-<https://github.com/fcambus/spleen>. Its licence:
+<https://github.com/fcambus/spleen>.
 
-```
-Copyright (c) 2018-2026, Frederic Cambus
-All rights reserved.
+## Licence
 
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-  * Redistributions of source code must retain the above copyright
-    notice, this list of conditions and the following disclaimer.
-
-  * Redistributions in binary form must reproduce the above copyright
-    notice, this list of conditions and the following disclaimer in the
-    documentation and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS
-BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-```
+minos is under the [MIT licence](LICENSE).

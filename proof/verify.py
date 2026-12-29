@@ -122,4 +122,7 @@ def run_check(check, run):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Failure as problem:
+        sys.exit(str(problem))

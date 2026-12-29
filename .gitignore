@@ -4,3 +4,5 @@
 # Python's own leftovers from running the proof kit.
 __pycache__/
 .DS_Store
+.ril/
+
