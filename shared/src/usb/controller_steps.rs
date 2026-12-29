@@ -159,6 +159,10 @@ impl Port {
 /// What minos knows about a place: one try of a device, whose number the controller still holds.
 #[derive(Clone, Copy, Debug)]
 struct Slot {
+    /// Whether the controller may still write to the memory of this place. That ends only when it
+    /// has confirmed that it let go of the device, or when it was reset. If it never confirms it,
+    /// the place is given up for good.
+    is_held: bool,
     /// The number the controller gave the device. 0 if there is none any more.
     device: u8,
     /// The port it is plugged into.
@@ -176,8 +180,9 @@ struct Slot {
 }
 
 impl Slot {
-    /// No device.
+    /// No device, and free for the next one.
     const EMPTY: Slot = Slot {
+        is_held: false,
         device: 0,
         port: 0,
         is_over: false,
@@ -209,6 +214,8 @@ enum For {
     Try,
     /// Repairing the key channel of the device in this place.
     Repair(Place),
+    /// Giving back the number of the device that was in this place.
+    GiveBack(Place),
     /// Nobody waits for how it ends.
     Nobody,
 }
@@ -274,8 +281,6 @@ pub(super) struct ControllerSteps {
     last_port_news: Moment,
     /// The places, one for each try.
     slots: [Slot; MOST_PLACES],
-    /// The next place that no device has had.
-    next_place: u8,
     /// The try under way. The standard allows only one device without an address (4.3.4).
     trying: Option<DeviceSteps>,
     /// Whether the device being tried was pulled out.
@@ -307,7 +312,6 @@ impl ControllerSteps {
         expected: PortSet::EMPTY,
         last_port_news: 0,
         slots: [Slot::EMPTY; MOST_PLACES],
-        next_place: 0,
         trying: None,
         is_tried_one_gone: false,
         failed_try: None,
@@ -379,9 +383,16 @@ impl ControllerSteps {
         self.can_try() && self.port_numbers().any(|port| self.port(port).is_waiting())
     }
 
-    /// Whether one more try is possible: there is a place left, and the controller takes orders.
+    /// Whether one more try is possible: there is a free place, and the controller takes orders.
     fn can_try(&self) -> bool {
-        usize::from(self.next_place) < MOST_PLACES && !self.takes_no_orders
+        self.free_place().is_some() && !self.takes_no_orders
+    }
+
+    /// The first free place. Always the first, so that the same few places, and the memory that
+    /// belongs to them, serve however often something is plugged in.
+    fn free_place(&self) -> Option<Place> {
+        let index = self.slots.iter().position(|slot| !slot.is_held)?;
+        Some(Place(index as u8))
     }
 
     /// The numbers of its ports.
@@ -528,8 +539,11 @@ impl ControllerSteps {
             return self.watch(under_way, around);
         }
         if let Some((place, device)) = self.take_device_to_give_back() {
-            let place = Some(place);
-            return self.give(Order::GiveBack { place, device }, For::Nobody, now);
+            let order = Order::GiveBack {
+                place: Some(place),
+                device,
+            };
+            return self.give(order, For::GiveBack(place), now);
         }
         if let Some((place, order)) = self.next_repair(now) {
             return self.give(order, For::Repair(place), now);
@@ -593,7 +607,7 @@ impl ControllerSteps {
         let port = match owner {
             For::Try => self.trying.as_ref().map(|steps| steps.port),
             For::Repair(place) => self.keyboard_port(place),
-            For::Nobody => None,
+            For::GiveBack(_) | For::Nobody => None,
         };
         if let Some(port) = port {
             self.port_mut(port).has_hung = true;
@@ -623,7 +637,8 @@ impl ControllerSteps {
                     slot.repair = Repair::ReadOn;
                 }
             }
-            For::Nobody => {}
+            // Its place stays held for good: the controller may still write there.
+            For::GiveBack(_) | For::Nobody => {}
         }
     }
 
@@ -681,6 +696,13 @@ impl ControllerSteps {
                     }
                 }
                 For::Repair(place) => self.go_on_with_repair(place, answer, around),
+                // The controller confirms that it is done with the memory of the place (4.6.4).
+                // Anything but that leaves the place held for good.
+                For::GiveBack(place) => {
+                    if answer == Answer::Done {
+                        self.slots[usize::from(place.0)].is_held = false;
+                    }
+                }
                 For::Nobody => {}
             }
         }
@@ -975,9 +997,10 @@ impl ControllerSteps {
             around
                 .findings
                 .change_device(self.number, port, |device| device.is_listed = true);
+            let place = self.free_place()?;
             self.trying = Some(DeviceSteps::new(
                 (port, state),
-                Place(self.next_place),
+                place,
                 needs_reset,
                 failed_tries == 0,
             ));
@@ -1035,11 +1058,11 @@ impl ControllerSteps {
     fn take_place(&mut self) {
         if let Some(steps) = &self.trying {
             self.slots[usize::from(steps.place.0)] = Slot {
+                is_held: true,
                 device: steps.device,
                 port: steps.port,
                 ..Slot::EMPTY
             };
-            self.next_place += 1;
         }
     }
 
@@ -1106,11 +1129,15 @@ impl ControllerSteps {
         self.is_tried_one_gone = false;
     }
 
-    /// A device whose number goes back now, if there is one.
+    /// A device whose number goes back now, if there is one. Its place stays held until the
+    /// controller has confirmed it.
     fn take_device_to_give_back(&mut self) -> Option<(Place, u8)> {
         let (place, slot) = (0..).zip(&mut self.slots).find(|(_, slot)| slot.is_over)?;
         let device = slot.device;
-        *slot = Slot::EMPTY;
+        *slot = Slot {
+            is_held: true,
+            ..Slot::EMPTY
+        };
         Some((Place(place), device))
     }
 

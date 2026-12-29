@@ -1,5 +1,6 @@
 //! The PC's memory: how much there is, and the one place that hands it out, page by page. Nothing
-//! is ever given back, because minos takes memory only at startup.
+//! is ever given back. Almost all is taken at startup; the driver for USB takes some for a device
+//! that is plugged in later, and uses the same again for the next one.
 //!
 //! Such a part is called a "physical memory allocator" or "page allocator". One as simple as this,
 //! which only moves a mark forward, is a "bump allocator".

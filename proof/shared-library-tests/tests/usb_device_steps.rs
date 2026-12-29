@@ -334,11 +334,12 @@ fn a_device_that_failed_gives_its_number_back() {
         .iter()
         .map(|(_, order)| *order)
         .collect();
-    let expected = (0..3).map(|number| Order::GiveBack {
-        place: Some(shared::usb::Place(number)),
-        device: number + 1,
-    });
-    assert_eq!(given_back, expected.collect::<Vec<_>>());
+    // The controller confirms each at once, so each try gets the same place and number again.
+    let expected = Order::GiveBack {
+        place: Some(shared::usb::Place(0)),
+        device: 1,
+    };
+    assert_eq!(given_back, [expected; 3]);
 }
 
 #[test]
@@ -513,16 +514,12 @@ fn a_keyboard_pulled_out_lets_go_of_its_keys() {
 
 #[test]
 fn a_silent_device_does_not_hold_the_others_up() {
-    let mut controller = Controller::new(vec![
-        Port::with(Device::legion_lights()),
+    // Port 1 is silent at its description, at every try.
+    let silent = Device::legion_lights().that_answers_nothing();
+    let controller = Controller::new(vec![
+        Port::with(silent),
         Port::with(Device::legion_keyboard()),
     ]);
-    // Port 1 is silent at its description, at every try. It gets the places 0, 2 and 3.
-    controller.goes_wrong(
-        usize::MAX,
-        Wrong::Silence,
-        |order| matches!(order, Order::Ask { place, .. } if place.0 != 1),
-    );
     let mut pc = Pc::new(vec![controller], Ps2::Silent);
     assert!(pc.run_to_prompt() <= 2000);
     assert_eq!(pc.minos.opening_message(), Some(Message::DeviceFailed));

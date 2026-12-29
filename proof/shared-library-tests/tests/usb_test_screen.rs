@@ -253,12 +253,15 @@ fn devices_that_failed() {
         controller.goes_wrong(3, Wrong::Code(4), |order| {
             matches!(order, Order::GiveAddress { port: 4, .. })
         });
-        // The device in port 6 says what it is, and is silent from then on.
+        // The device in port 6 says what it is, and is silent from then on. A place may belong to
+        // another device later.
         let is_place_of_6 = std::cell::Cell::new(None);
         controller.goes_wrong(3, Wrong::Silence, move |order| match order {
             Order::GiveAddress { port, place, .. } => {
                 if *port == 6 {
                     is_place_of_6.set(Some(*place));
+                } else if is_place_of_6.get() == Some(*place) {
+                    is_place_of_6.set(None);
                 }
                 false
             }
@@ -507,7 +510,7 @@ fn a_keyboard_and_a_stick_in_one_device_fit_on_the_smallest_screen() {
 #[test]
 fn each_message_stands_between_the_opening_and_the_prompt() {
     for (message, name) in [
-        (Message::NoKeyboard, "opening-no-keyboard"),
+        (Message::NoKeyboard, "opening-no-keyboard-plug-in-any-time"),
         (Message::KeyboardFailed, "opening-usb-keyboard-failed"),
         (Message::DeviceFailed, "opening-usb-device-failed"),
         (Message::ControllerFailed, "opening-usb-controller-failed"),

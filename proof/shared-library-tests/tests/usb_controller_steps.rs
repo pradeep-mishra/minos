@@ -265,19 +265,14 @@ fn a_controller_that_breaks_later_is_stopped_and_its_keys_come_up() {
 fn all_first_tries_come_before_any_second_and_usb_2_ports_first() {
     let mut stick = Port::with(Device::stick());
     stick.is_usb_3 = true;
-    let mut controller = Controller::new(vec![
+    // Both mice are silent when asked what they are.
+    let mouse = Device::mouse().that_answers_nothing();
+    let controller = Controller::new(vec![
         stick,
-        Port::with(Device::mouse()),
+        Port::with(mouse.clone()),
         Port::with(Device::legion_keyboard()),
-        Port::with(Device::mouse()),
+        Port::with(mouse),
     ]);
-    // Both mice are silent when asked what they are. The keyboard is the second to get a place, the
-    // stick the fourth.
-    controller.goes_wrong(
-        usize::MAX,
-        Wrong::Silence,
-        |order| matches!(order, Order::Ask { place, .. } if place.0 != 1 && place.0 != 3),
-    );
     let mut pc = Pc::new(vec![controller], Ps2::Silent);
     pc.run_for(8000);
     let tried: Vec<u8> = pc.controllers[0]
@@ -669,8 +664,8 @@ fn a_device_that_drops_off_again_and_again_ends_nowhere_bad() {
     assert!(resets.len() <= 3);
     assert_eq!(pc.minos.opening_message(), Some(Message::DeviceFailed));
 
-    // One that is plugged in more often than there are places is not tried any more then. The
-    // others go on.
+    // One that is plugged in more often than there are places is made ready each time: a place is
+    // used again once the controller has let go of it. The others go on.
     let mut pc = Pc::new(vec![with_keyboard()], PS2);
     pc.run_to_prompt();
     for _ in 0..70 {
@@ -683,7 +678,80 @@ fn a_device_that_drops_off_again_and_again_ends_nowhere_bad() {
     assert_eq!(type_a(&mut pc, 1), "a");
     let addresses =
         pc.controllers[0].orders_like(|order| matches!(order, Order::GiveAddress { .. }));
-    assert_eq!(addresses.len(), 64);
+    assert_eq!(addresses.len(), 1 + 70);
+}
+
+/// The places devices got, in order.
+fn places(controller: &Controller) -> Vec<u8> {
+    let place = |(_, order): &(u64, Order)| match order {
+        Order::GiveAddress { place, .. } => Some(place.0),
+        _ => None,
+    };
+    controller.orders.iter().filter_map(place).collect()
+}
+
+#[test]
+fn a_place_is_used_again_only_after_the_controller_let_go_of_it() {
+    // However often a keyboard goes out and in, it takes the same place, and so the same memory.
+    // The played controller stops the test if a place is used before the old device's number was
+    // confirmed to be free.
+    let mut pc = Pc::new(vec![with_keyboard()], PS2);
+    pc.run_to_prompt();
+    for round in 0..100 {
+        let device = pc.controller().pull_out(1);
+        pc.run_for(50);
+        let now = pc.now;
+        pc.controller().plug_in(1, &device, now);
+        pc.run_for(400);
+        assert_eq!(type_a(&mut pc, 1), "a", "round {round}");
+    }
+    assert_eq!(places(&pc.controllers[0]), [0; 101]);
+
+    // The controller refuses to let go, or never says that it has: that place is lost for good, and
+    // the next free one is taken.
+    for wrong in [Wrong::Code(11), Wrong::Silence] {
+        let mut controller = with_keyboard();
+        controller.goes_wrong(2, wrong, |order| matches!(order, Order::GiveBack { .. }));
+        let mut pc = Pc::new(vec![controller], PS2);
+        pc.run_to_prompt();
+        for _ in 0..4 {
+            let device = pc.controller().pull_out(1);
+            pc.run_for(1000);
+            let now = pc.now;
+            pc.controller().plug_in(1, &device, now);
+            pc.run_for(1000);
+            assert_eq!(type_a(&mut pc, 1), "a");
+        }
+        assert_eq!(places(&pc.controllers[0]), [0, 1, 2, 2, 2]);
+    }
+
+    // When every place is lost, nothing further is tried, and what types goes on typing.
+    let mut controller = with_keyboard();
+    controller.goes_wrong(usize::MAX, Wrong::Code(11), |order| {
+        matches!(order, Order::GiveBack { .. })
+    });
+    let mut pc = Pc::new(vec![controller], PS2);
+    pc.run_to_prompt();
+    for _ in 0..70 {
+        let now = pc.now;
+        pc.controller().plug_in(2, &Device::mouse(), now);
+        pc.run_for(300);
+        pc.controller().pull_out(2);
+        pc.run_for(1100);
+    }
+    assert_eq!(places(&pc.controllers[0]), (0..64).collect::<Vec<u8>>());
+    assert_eq!(type_a(&mut pc, 1), "a");
+}
+
+#[test]
+fn places_are_free_again_after_the_reset_of_their_controller() {
+    // The first order to give an address hangs, so nobody confirms that its place is free. It
+    // cannot even be taken back: after 5 seconds the controller is reset. Then it holds nothing any
+    // more, and the first place is as good as the second.
+    let mut pc = Pc::new(vec![that_hangs(1)], Ps2::Silent);
+    pc.run_for(9000);
+    assert_eq!(type_a(&mut pc, 2), "a");
+    assert_eq!(places(&pc.controllers[0]), [0, 0, 1]);
 }
 
 #[test]

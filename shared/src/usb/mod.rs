@@ -40,7 +40,7 @@ use self::test_screen::Drawn;
 
 /// The most USB controllers minos looks at. More are left out.
 pub const MOST_CONTROLLERS: usize = 8;
-/// The most tries of devices on one controller. Each try has its own [`Place`].
+/// The most devices on one controller at a time. Each has its own [`Place`].
 pub const MOST_PLACES: usize = 64;
 /// The longest answer a device may give, in bytes.
 pub const LONGEST_ANSWER: usize = 4096;
@@ -61,7 +61,9 @@ const FINISH_LIMIT: Moment = 30_000;
 pub type Moment = u64;
 
 /// One try of a device: a number below [`MOST_PLACES`], counted for each controller by itself. The
-/// kernel keeps memory for each, never used again, so a late answer cannot hit another device.
+/// kernel keeps memory for each. Another device gets the same place only after the controller has
+/// confirmed that it let go of the one before ([`Order::GiveBack`]), or after a reset. So nothing
+/// late can be written into memory that belongs to somebody else by then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place(pub u8);
 
@@ -176,7 +178,7 @@ pub enum Order {
     },
     /// Give the device an address, and make its control channel ("Address Device").
     GiveAddress {
-        /// A place no device has had before.
+        /// A free place.
         place: Place,
         /// The number the controller gave it.
         device: u8,
@@ -245,8 +247,9 @@ pub enum Order {
         /// The device.
         place: Place,
     },
-    /// Give the device's number back ("Disable Slot"), which also closes its key channel. Its
-    /// place is not used again.
+    /// Give the device's number back ("Disable Slot"), which also closes its key channel. Only
+    /// [`Answer::Done`] says that the controller is done with the memory of its place (4.6.4), and
+    /// only then may the place be used again.
     GiveBack {
         /// The device, if it got as far as having a place.
         place: Option<Place>,

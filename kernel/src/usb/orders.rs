@@ -71,8 +71,8 @@ struct Shared {
     orders: WorkList,
     /// The list of news.
     news: NewsList,
-    /// The devices, by their place.
-    devices: &'static mut [Option<Device>],
+    /// The places for devices.
+    places: &'static mut [DevicePlace],
 }
 
 /// What each of a controller's pages is for. The array that names its working pages comes next, and
@@ -90,6 +90,34 @@ mod page {
     pub const INPUT: u64 = 4;
     /// The array of working pages ("scratchpad buffer array").
     pub const WORKING_PAGES: u64 = 5;
+}
+
+/// A place for a device. Its memory is taken once, when the first device gets it, and then serves
+/// every further one.
+#[derive(Clone, Copy)]
+struct DevicePlace {
+    /// The first of its pages, once they were taken.
+    pages: Option<u64>,
+    /// Whether the controller may still write there: from the first order about a device in it
+    /// until the controller has confirmed that it let go, or was reset.
+    is_held: bool,
+    /// The device, as long as it is listened to.
+    device: Option<Device>,
+}
+
+impl DevicePlace {
+    /// One that no device has had yet.
+    const NEW: DevicePlace = DevicePlace {
+        pages: None,
+        is_held: false,
+        device: None,
+    };
+
+    /// After a reset the controller has forgotten all devices and writes nowhere (4.2, 5.4.1).
+    fn forget_device(&mut self) {
+        self.is_held = false;
+        self.device = None;
+    }
 }
 
 /// A device, or rather one try of it.
@@ -170,6 +198,13 @@ enum Then {
     TellDeviceNumber,
     /// Hand the empty reports over, and say so.
     HandOverReports(Place),
+    /// The controller has let go of a device: its place may be used again.
+    FreePlace {
+        /// The place, if the device had got one.
+        place: Option<Place>,
+        /// The number the device had.
+        device: u8,
+    },
 }
 
 /// A question to a device that has no answer yet.
@@ -397,7 +432,10 @@ impl Controller {
         self.under_way = UnderWay::Nothing;
         if let Some(shared) = &mut self.shared {
             shared.is_started = false;
-            shared.devices.fill(None);
+            shared
+                .places
+                .iter_mut()
+                .for_each(DevicePlace::forget_device);
         }
     }
 
@@ -531,7 +569,10 @@ impl Controller {
                 let entry = shared.restart_channel(number, channel, list);
                 (entry, Then::HandOverReports(place))
             }
-            Order::GiveBack { place, device } => (shared.give_back(place, device), Then::Tell),
+            Order::GiveBack { place, device } => {
+                let entry = shared.give_back(place, device);
+                (entry, Then::FreePlace { place, device })
+            }
             _ => return Err(NotPossible::Senseless),
         };
         self.under_way = UnderWay::Order { entry, then };
@@ -716,6 +757,12 @@ impl Controller {
                 teller.answer(Answer::DeviceNumber(device));
             }
             Then::TellDeviceNumber => teller.answer(Answer::NotPossible(NotPossible::Senseless)),
+            Then::FreePlace { place, device } => {
+                if let Some(shared) = &mut self.shared {
+                    shared.free_place(place, device);
+                }
+                teller.answer(Answer::Done);
+            }
             Then::HandOverReports(place) => {
                 let result = self
                     .started()
@@ -799,8 +846,8 @@ impl Shared {
         let array_pages = (working_page_count * ADDRESS_SIZE).div_ceil(PAGE_SIZE as usize);
         let page_count = page::WORKING_PAGES as usize + array_pages + working_page_count;
         let pages = lists::take_pages(memory, page_count, knows_all_memory)?;
-        let devices = memory
-            .take(MOST_PLACES, None)
+        let places = memory
+            .take(MOST_PLACES, DevicePlace::NEW)
             .ok_or(NotPossible::NoMemory)?;
         Ok(Shared {
             pages,
@@ -811,7 +858,7 @@ impl Shared {
             is_started: false,
             orders: WorkList::begin(pages + page::ORDERS * PAGE_SIZE),
             news: NewsList::begin(pages + page::NEWS * PAGE_SIZE),
-            devices,
+            places,
         })
     }
 
@@ -825,7 +872,7 @@ impl Shared {
         for number in 0..self.page_count as u64 {
             lists::empty_page(self.page(number));
         }
-        self.devices.fill(None);
+        self.places.iter_mut().for_each(DevicePlace::forget_device);
         self.orders = WorkList::begin(self.page(page::ORDERS));
         self.news = NewsList::begin(self.page(page::NEWS));
         let piece = entries::news_piece(self.page(page::NEWS), NEWS_LENGTH as u16);
@@ -844,36 +891,47 @@ impl Shared {
 
     /// The device at a place.
     fn device(&self, place: Place) -> Result<&Device, NotPossible> {
-        self.devices
+        self.places
             .get(usize::from(place.0))
-            .and_then(Option::as_ref)
+            .and_then(|place| place.device.as_ref())
             .ok_or(NotPossible::Senseless)
     }
 
     /// The device at a place, to change it.
     fn device_mut(&mut self, place: Place) -> Result<&mut Device, NotPossible> {
-        self.devices
+        self.places
             .get_mut(usize::from(place.0))
-            .and_then(Option::as_mut)
+            .and_then(|place| place.device.as_mut())
             .ok_or(NotPossible::Senseless)
     }
 
-    /// Takes pages for a new device. They are new each time, so a late answer to an earlier one
-    /// cannot hit them.
+    /// Gets a place ready for a new device. The first time its pages are taken; from then on the
+    /// same ones are emptied and used again. Refused as long as the controller has not confirmed
+    /// that it let go of the device before, whatever `shared::usb` thinks: it could still write
+    /// there.
     fn add_device(
         &mut self,
         memory: &mut Memory,
         place: Place,
         number: u8,
     ) -> Result<(), NotPossible> {
-        if self.device(place).is_ok()
-            || usize::from(place.0) >= self.devices.len()
-            || !(1..=MOST_PLACES).contains(&usize::from(number))
-        {
-            return Err(NotPossible::Senseless);
-        }
-        let pages = lists::take_pages(memory, device_page::COUNT, self.knows_all_memory)?;
-        self.devices[usize::from(place.0)] = Some(Device {
+        let room = self
+            .places
+            .get_mut(usize::from(place.0))
+            .filter(|room| !room.is_held && (1..=MOST_PLACES).contains(&usize::from(number)))
+            .ok_or(NotPossible::Senseless)?;
+        let pages = match room.pages {
+            Some(pages) => {
+                for page in 0..device_page::COUNT as u64 {
+                    lists::empty_page(pages + page * PAGE_SIZE);
+                }
+                pages
+            }
+            None => lists::take_pages(memory, device_page::COUNT, self.knows_all_memory)?,
+        };
+        room.pages = Some(pages);
+        room.is_held = true;
+        room.device = Some(Device {
             number,
             place,
             pages,
@@ -885,6 +943,15 @@ impl Shared {
         let description = pages + device_page::DESCRIPTION * PAGE_SIZE;
         lists::write_address(self.device_table_entry(number), description);
         Ok(())
+    }
+
+    /// The controller has confirmed that it let go of a device (4.6.4). Its description must not be
+    /// found any more, and only now may another device get its place.
+    fn free_place(&mut self, place: Option<Place>, number: u8) {
+        lists::write_address(self.device_table_entry(number), 0);
+        if let Some(room) = place.and_then(|place| self.places.get_mut(usize::from(place.0))) {
+            room.is_held = false;
+        }
     }
 
     /// Where the device table says where a device's description is.
@@ -974,8 +1041,8 @@ impl Shared {
     /// answer counts. From now on nothing that still comes from the device is listened to.
     fn give_back(&mut self, place: Option<Place>, number: u8) -> u64 {
         let device = place
-            .and_then(|place| self.devices.get_mut(usize::from(place.0)))
-            .and_then(Option::take);
+            .and_then(|place| self.places.get_mut(usize::from(place.0)))
+            .and_then(|room| room.device.take());
         if let Some(device) = device {
             if device.has_open_question {
                 self.orders
@@ -1021,9 +1088,9 @@ impl Shared {
         teller: &mut Teller,
     ) {
         let Some(device) = self
-            .devices
+            .places
             .iter_mut()
-            .flatten()
+            .filter_map(|room| room.device.as_mut())
             .find(|device| device.number == number)
         else {
             return;

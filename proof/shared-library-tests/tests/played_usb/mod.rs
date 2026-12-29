@@ -49,6 +49,8 @@ pub struct Device {
     pub description: Vec<u8>,
     /// The description of its parts.
     pub parts: Vec<u8>,
+    /// Whether it leaves every question without an answer.
+    answers_nothing: bool,
     /// The memory it was given.
     place: Option<Place>,
     /// Its number at the controller.
@@ -112,6 +114,7 @@ impl Device {
             speed,
             description,
             parts: parts(kinds, 64, 4),
+            answers_nothing: false,
             place: None,
             number: 0,
             on_since: None,
@@ -144,6 +147,12 @@ impl Device {
     /// A slow mouse.
     pub fn mouse() -> Device {
         Device::new(Speed::Low, (0x046d, 0xc077), 8, &[MOUSE])
+    }
+
+    /// The same device, but it leaves every question without an answer.
+    pub fn that_answers_nothing(mut self) -> Device {
+        self.answers_nothing = true;
+        self
     }
 
     /// The same device, freshly plugged in.
@@ -305,10 +314,11 @@ pub struct Controller {
     under_way: Option<(Order, Option<Moment>, Reply)>,
     /// Reports and errors on their way to minos.
     sent: Vec<Sent>,
-    /// The next number for a device.
-    next_device: u8,
-    /// The numbers that were given out and not given back.
+    /// The numbers of devices that were given out and not given back.
     numbers_held: Vec<u8>,
+    /// The places whose memory it may still write to, each with the number of the device it is for:
+    /// from the first order about a device there until it has confirmed that it let go (4.6.4).
+    places_held: Vec<(Place, u8)>,
 }
 
 /// An answer that can be kept.
@@ -349,8 +359,8 @@ impl Controller {
             breaks: false,
             under_way: None,
             sent: Vec::new(),
-            next_device: 1,
             numbers_held: Vec::new(),
+            places_held: Vec::new(),
         }
     }
 
@@ -508,6 +518,7 @@ impl Controller {
                 self.enter(State::Resetting, now);
                 self.under_way = None;
                 self.numbers_held.clear();
+                self.places_held.clear();
                 for port in &mut self.ports {
                     port.device = port.device.as_ref().map(Device::unplugged);
                     port.state = HAS_POWER;
@@ -602,6 +613,10 @@ impl Controller {
                     Some(Wrong::Says(bytes)) => (Some(2), Reply::Bytes(bytes)),
                     Some(Wrong::NotPossible(why)) => (Some(0), Reply::NotPossible(why)),
                 };
+                let after = match order {
+                    Order::Ask { place, .. } if self.device_at(place).answers_nothing => None,
+                    _ => after,
+                };
                 if let Order::Ask { place, .. } | Order::Tell { place, .. } = order {
                     self.device_at(place).is_halted = matches!(reply, Reply::Code(_));
                 }
@@ -636,9 +651,12 @@ impl Controller {
         match order {
             Order::AskForDeviceNumber { port } => {
                 assert!(usize::from(port) <= self.ports.len());
-                self.next_device += 1;
-                self.numbers_held.push(self.next_device - 1);
-                Reply::DeviceNumber(self.next_device - 1)
+                // The lowest that is free, as real ones do: numbers are used again.
+                let number = (1..=u8::MAX)
+                    .find(|number| !self.numbers_held.contains(number))
+                    .expect("there is a free number");
+                self.numbers_held.push(number);
+                Reply::DeviceNumber(number)
             }
             Order::GiveAddress {
                 place,
@@ -647,9 +665,11 @@ impl Controller {
                 speed,
                 message_size,
             } => {
-                for other in self.ports.iter().filter_map(|port| port.device.as_ref()) {
-                    assert_ne!(other.place, Some(place), "a place is used again");
-                }
+                assert!(
+                    self.places_held.iter().all(|(held, _)| *held != place),
+                    "{place:?} is used again, though the controller may still write there"
+                );
+                self.places_held.push((place, number));
                 let port = self.port(port);
                 let is_on = port.state & IS_ON != 0;
                 let Some(device) = &mut port.device else {
@@ -728,9 +748,10 @@ impl Controller {
                 Reply::Done
             }
             Order::GiveBack { device: number, .. } => {
-                let held = self.numbers_held.iter().position(|held| *held == number);
-                let held = held.expect("a number is given back that no device has");
-                self.numbers_held.remove(held);
+                assert!(
+                    self.numbers_held.contains(&number),
+                    "a number is given back that no device has"
+                );
                 for device in self
                     .ports
                     .iter_mut()
@@ -793,8 +814,13 @@ impl Controller {
         }
         if let Some((_, Some(ends), _)) = self.under_way
             && now >= ends
-            && let Some((_, _, reply)) = self.under_way.take()
+            && let Some((order, _, reply)) = self.under_way.take()
         {
+            if let (Order::GiveBack { device, .. }, Reply::Done) = (order, &reply) {
+                // Only now is it done with them.
+                self.numbers_held.retain(|held| *held != device);
+                self.places_held.retain(|(_, number)| *number != device);
+            }
             let answer = match &reply {
                 Reply::Done => Answer::Done,
                 Reply::DeviceNumber(device) => Answer::DeviceNumber(*device),

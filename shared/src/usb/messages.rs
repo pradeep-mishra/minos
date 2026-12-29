@@ -27,7 +27,7 @@ impl Message {
         match self {
             Message::NoKeyboard => &[
                 "minos found no keyboard it can use.",
-                "Plug a USB keyboard into this PC, then switch it off and on again.",
+                "Plug a USB keyboard into this PC. It works without a restart.",
             ],
             Message::KeyboardFailed => failed!("minos could not make a USB keyboard ready."),
             Message::DeviceFailed => {
