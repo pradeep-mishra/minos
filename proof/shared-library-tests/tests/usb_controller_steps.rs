@@ -263,16 +263,21 @@ fn a_controller_that_breaks_later_is_stopped_and_its_keys_come_up() {
 
 #[test]
 fn all_first_tries_come_before_any_second_and_usb_2_ports_first() {
-    let mut controller = controller_with(&[
-        (1, Device::mouse()),
-        (2, Device::legion_keyboard()),
-        (3, Device::mouse()),
-        (17, Device::stick()),
+    let mut stick = Port::with(Device::stick());
+    stick.is_usb_3 = true;
+    let mut controller = Controller::new(vec![
+        stick,
+        Port::with(Device::mouse()),
+        Port::with(Device::legion_keyboard()),
+        Port::with(Device::mouse()),
     ]);
-    // The first and the third are dead.
-    controller.goes_wrong(usize::MAX, Wrong::Silence, |order| {
-        matches!(order, Order::GiveAddress { port: 1 | 3, .. })
-    });
+    // Both mice are silent when asked what they are. The keyboard is the second to get a place, the
+    // stick the fourth.
+    controller.goes_wrong(
+        usize::MAX,
+        Wrong::Silence,
+        |order| matches!(order, Order::Ask { place, .. } if place.0 != 1 && place.0 != 3),
+    );
     let mut pc = Pc::new(vec![controller], Ps2::Silent);
     pc.run_for(8000);
     let tried: Vec<u8> = pc.controllers[0]
@@ -283,7 +288,7 @@ fn all_first_tries_come_before_any_second_and_usb_2_ports_first() {
             _ => None,
         })
         .collect();
-    assert_eq!(tried, [1, 2, 3, 17, 1, 3, 1, 3]);
+    assert_eq!(tried, [2, 3, 4, 1, 2, 4, 2, 4]);
 }
 
 #[test]
@@ -567,4 +572,39 @@ fn a_question_is_forgotten_but_an_order_shows_the_controllers_state() {
         !pc.step_words()
             .contains(&"Controller 1: taking back an order")
     );
+}
+
+#[test]
+fn a_device_that_fails_and_comes_back_by_itself_has_three_tries_in_all() {
+    let mut fails = with_keyboard();
+    fails.goes_wrong(usize::MAX, Wrong::Code(4), |order| {
+        matches!(order, Order::GiveAddress { port: 1, .. })
+    });
+    let mut pc = Pc::new(vec![fails], PS2);
+    // After each refused address it drops off the bus and is back 200 ms later.
+    let mut refused = 0;
+    while pc.now < 8000 {
+        pc.run_for(1);
+        let addresses = pc.controllers[0]
+            .orders_like(|order| matches!(order, Order::GiveAddress { .. }))
+            .len();
+        if addresses > refused {
+            refused = addresses;
+            pc.run_for(5);
+            let device = pc.controller().pull_out(1);
+            pc.run_for(200);
+            let now = pc.now;
+            pc.controller().plug_in(1, &device, now);
+        }
+    }
+    assert_eq!(refused, 3);
+
+    // Pulled out for longer, it may be another one, and counts anew.
+    let device = pc.controller().pull_out(1);
+    pc.run_for(1500);
+    pc.controller().wrong.clear();
+    let now = pc.now;
+    pc.controller().plug_in(1, &device, now);
+    pc.run_for(1000);
+    assert_eq!(type_a(&mut pc, 1), "a");
 }
