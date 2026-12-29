@@ -53,6 +53,8 @@ A window opens with a PC in it, and in a few seconds minos shows its prompt. Cli
 type. If the window then keeps your mouse pointer, press Control, Option and G together to free it.
 To close the window, type `shutdown`.
 
+If you see no window, it may be behind the others: press Command and Tab, or click it in the Dock.
+
 Words after `start` go to the emulator. For example, `cargo run start -m 4G` starts a PC with 4 GB of
 memory.
 
