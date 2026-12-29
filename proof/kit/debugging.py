@@ -1,5 +1,5 @@
-"""Stops the emulated PC in the middle of its work, looks into it, and changes what minos is about to
-read. Used for USB devices and controllers that answer wrongly, and for a memory guard left on.
+"""Stops the emulated PC in the middle of its work, looks into it, and changes what minos is about
+to read. Used for USB devices and controllers that answer wrongly, and for a memory guard left on.
 
 It goes through the emulator's debugging channel, which speaks the language of the debugger GDB: one
 line of text for each request and each answer, over a socket that is a file in the run's folder.
@@ -22,6 +22,8 @@ from kit.image import SECTOR_SIZE, find_file
 
 REPLY_LIMIT = 30
 """Seconds the emulator may take to reply to a request."""
+LAST_WORDS = 0.1
+"""Seconds in which the emulator says a second time that the PC has stopped, if it does at all."""
 PIECE = 1 << 16
 """The most bytes to take from the socket at once."""
 
@@ -152,6 +154,17 @@ class Debugger:
         if line[:1] not in ("T", "S"):
             raise Failure(f"The debugging channel said {line!r} instead of why the PC stopped.")
         return True
+
+    INTERRUPT = b"\x03"
+    """The one byte that is no line. It stops the PC."""
+
+    def stop(self):
+        """Stops the PC, wherever it is, unless it has just stopped by itself."""
+        self.channel.sendall(self.INTERRUPT)
+        if not self.wait_for_stop(REPLY_LIMIT):
+            raise Failure("The PC did not stop.")
+        while self.wait_for_stop(LAST_WORDS):
+            pass  # It had stopped by itself in this very moment, and says so too.
 
     INSTRUCTION = 0x10
     """The debugger's number for the register that holds the address of the next instruction."""
@@ -363,6 +376,15 @@ class ChangedAnswers:
         self.debugger.close()
         if self.problem is not None and problem_type is None:
             raise self.problem
+
+    def end(self):
+        """Lets the PC run for good, without anybody listening. Before keys are pressed: each report
+        rings a bell too, and the emulator takes no key while the PC stands still for one."""
+        self.is_over = True
+        self.listener.join(REPLY_LIMIT)
+        if self.problem is None:
+            self.debugger.stop()
+            self.debugger.let_go()
 
     def listen(self):
         """Goes from bell to bell until it is over."""

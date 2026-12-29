@@ -1,12 +1,14 @@
-"""S7, the part no attached device can show: USB devices and controllers that answer wrongly, late or
-not at all, a keyboard with large messages, a memory guard left on, and each step named on the screen
-before it is tried. The PC is stopped in the middle of its work for that, see `kit/debugging.py`.
+"""S7, the part no attached device can show: USB devices and controllers that answer wrongly, late
+or not at all, a keyboard with large messages, a memory guard left on, and each step named on the
+screen before it is tried. The PC is stopped in the middle of its work for that, see
+`kit/debugging.py`.
 
 In the README's PC the stick is on port 1-1, and the keyboards added here on 1-6 and 1-7.
 """
 
 import threading
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 from checks.s1 import OPENING
@@ -95,16 +97,26 @@ def changed(run, evidence, change, *words, start=None, at_first_look=None):
     """A PC whose devices' answers go through `change` first. `start` starts it, normal minos unless
     it is the USB test copy. Gives the PC and whoever listens to its controller."""
     more, file = debugging_words(run.new_folder())
-    starter = start or (lambda *words: run.start(evidence, *words))
-    with starter(*more, *words) as pc:
+    with (start or normal(run, evidence))(*more, *words) as pc:
         with ChangedAnswers(run.project, evidence, file, change, at_first_look) as listener:
             yield pc, listener
 
 
-def answer_with(code, is_meant, port=FIRST):
+def normal(run, evidence):
+    """What starts normal minos, given more words for the emulator."""
+    return lambda *words: run.start(evidence, *words)
+
+
+def test_copy(run, evidence):
+    """What starts the USB test copy, given more words for the emulator."""
+    return lambda *words: start_test_copy(run, evidence, *words)
+
+
+def answer_with(code, is_meant, *ports):
     """A change that puts `code` into the answer to every question that `is_meant` says yes to, from
-    the device on one port."""
-    return lambda controller, asked: code if asked.port == port and is_meant(asked) else None
+    the devices on these ports. Without any, the first keyboard is meant."""
+    ports = ports or (FIRST,)
+    return lambda _, asked: code if asked.port in ports and is_meant(asked) else None
 
 
 def is_order(number):
@@ -124,9 +136,10 @@ def is_order(number):
 def usb_one_refused(run, evidence):
     """Refuses the first keyboard at its address, at every try."""
     change = answer_with(REFUSED, is_order(GIVES_ADDRESS))
-    with changed(run, evidence, change, *keyboard("one"), *keyboard("two")) as (pc, _):
+    with changed(run, evidence, change, *keyboard("one"), *keyboard("two")) as (pc, listener):
         pc.wait_for_prompt(1, START_LIMIT)
         pc.expect("opening", OPENING + DEVICE_FAILED + [prompt(1)])
+        listener.end()
         run_on(pc, "two", "echo Hello")
         rows = [prompt(1, "echo Hello", cursor=""), line("Hello"), EMPTY_ROW, prompt(2)]
         pc.expect("typed", OPENING + DEVICE_FAILED + rows)
@@ -154,9 +167,11 @@ def usb_only_one_refused(run, evidence):
 )
 def usb_refuses_simple_form(run, evidence):
     """The device itself refuses. By then minos knows that it is a keyboard."""
-    with changed(run, evidence, answer_with(STALLED, is_simple_form), *keyboard("one")) as (pc, _):
+    change = answer_with(STALLED, is_simple_form)
+    with changed(run, evidence, change, *keyboard("one")) as (pc, listener):
         pc.wait_for_prompt(1, START_LIMIT)
         pc.expect("opening", OPENING + KEYBOARD_FAILED + [prompt(1)])
+        listener.end()
         pc.run("echo still here")  # On the PS/2 keyboard.
         rows = [prompt(1, "echo still here", cursor=""), line("still here"), EMPTY_ROW, prompt(2)]
         pc.expect("typed", OPENING + KEYBOARD_FAILED + rows)
@@ -170,12 +185,7 @@ def usb_refuses_simple_form(run, evidence):
 )
 def usb_silent_device(run, evidence):
     """The stick and the first keyboard never answer the first question about themselves."""
-
-    def change(controller, asked):
-        """Keeps their answers back."""
-        is_silent = asked.port in (STICKS_PORT, FIRST) and is_first_question(asked)
-        return SILENT if is_silent else None
-
+    change = answer_with(SILENT, is_first_question, STICKS_PORT, FIRST)
     words = keyboard("one") + keyboard("two") + NO_PS2
     with changed(run, evidence, change, *words) as (pc, listener):
         pc.wait_for_prompt(1, START_LIMIT)
@@ -184,6 +194,7 @@ def usb_silent_device(run, evidence):
         pc.expect("opening", OPENING + DEVICE_FAILED + [prompt(1)])
         if seconds > PROMPT_LIMIT:
             raise Failure(f"The prompt came {seconds:.1f} seconds after minos began with USB.")
+        listener.end()
         run_on(pc, "two", "echo Hello")
         rows = [prompt(1, "echo Hello", cursor=""), line("Hello"), EMPTY_ROW, prompt(2)]
         pc.expect("typed", OPENING + DEVICE_FAILED + rows)
@@ -210,9 +221,10 @@ def usb_lights_silent(run, evidence):
             asked_after.append(asked.step)
         return None
 
-    with changed(run, evidence, change, *keyboard("one"), *NO_PS2) as (pc, _):
+    with changed(run, evidence, change, *keyboard("one"), *NO_PS2) as (pc, listener):
         pc.wait_for_prompt(1, START_LIMIT)
         pc.expect("opening", OPENING + [prompt(1)])
+        listener.end()
         run_on(pc, "one", "echo Hello")
         rows = [prompt(1, "echo Hello", cursor=""), line("Hello"), EMPTY_ROW, prompt(2)]
         pc.expect("typed", OPENING + rows)
@@ -238,8 +250,9 @@ def usb_64_byte_messages(run, evidence):
             held.append(controller.message_size(asked.device))
         return None
 
-    with changed(run, evidence, change, *keyboard("one"), *NO_PS2) as (pc, _):
+    with changed(run, evidence, change, *keyboard("one"), *NO_PS2) as (pc, listener):
         pc.wait_for_prompt(1, START_LIMIT)
+        listener.end()
         run_on(pc, "one", "echo Hello")
         rows = [prompt(1, "echo Hello", cursor=""), line("Hello"), EMPTY_ROW, prompt(2)]
         pc.expect("typed", OPENING + rows)
@@ -250,13 +263,13 @@ def usb_64_byte_messages(run, evidence):
 
 
 def test_copy_with(run, evidence, change, devices, *below, second=False):
-    """Starts the test copy with one keyboard whose answers are changed, or two of them, and compares
-    its whole last screen, on which no USB keyboard is ready. `below` are more rows under the
-    controller."""
+    """Starts the test copy with one keyboard whose answers are changed, or two of them, and
+    compares its whole last screen, on which no USB keyboard is ready. `below` are more rows under
+    the controller."""
     ports = ports_in_use([1, FIRST, SECOND] if second else [1, FIRST])
     controller = controller_rows(1, "00:02.0", "1b36:000d", "Ready, 8 ports", ports, *below)
     words = keyboard("one") + (keyboard("two") if second else [])
-    start = lambda *words: start_test_copy(run, evidence, *words)  # noqa: E731
+    start = test_copy(run, evidence)
     with changed(run, evidence, change, *words, start=start) as (pc, _):
         wait_until_finished(pc)
         pc.expect("finished", finished_screen(controller, devices, NO_DATA, 0))
@@ -324,9 +337,7 @@ def usb_photo_silent(run, evidence):
         for port in (FIRST, SECOND)
         for row in failed(None, ask, "no answer in time", late=True, port=port)
     ]
-    change = lambda _, asked: (  # noqa: E731
-        SILENT if asked.port in (FIRST, SECOND) and is_first_question(asked) else None
-    )
+    change = answer_with(SILENT, is_first_question, FIRST, SECOND)
     test_copy_with(run, evidence, change, STICK + rows, second=True)
 
 
@@ -343,7 +354,11 @@ def usb_photo_silent_orders(run, evidence):
     stick = device_rows("1-1", "", "super", "", "Failed, port 00001203", why)
     rows = failed(None, step, "no answer in time", late=True)
     raw = "command 00000001, status 00000008, PCI 0007 0010"
-    change = lambda controller, asked: SILENT if asked.order == ASKS_FOR_NUMBER else None  # noqa: E731
+
+    def change(_, asked):
+        """Keeps back every answer to such an order, whichever port it is for."""
+        return SILENT if asked.order == ASKS_FOR_NUMBER else None
+
     test_copy_with(run, evidence, change, stick + rows, raw)
 
 
@@ -370,9 +385,10 @@ def usb_order_taken_back(run, evidence):
     ports = ports_in_use([1, FIRST])
     controller = controller_rows(1, "00:02.0", "1b36:000d", "Ready, 8 ports", ports, raw)
     typed = [*NO_DATA, keyboard_row("1-6", 2, "00 00 04 00 00 00 00 00", "a")]
-    start = lambda *words: start_test_copy(run, evidence, *words)  # noqa: E731
-    with changed(run, evidence, change, *keyboard("one"), start=start) as (pc, _):
+    start = test_copy(run, evidence)
+    with changed(run, evidence, change, *keyboard("one"), start=start) as (pc, listener):
         wait_until_finished(pc)
+        listener.end()
         press_on(pc, "one", "a")
         pc.expect("finished", finished_screen(controller, STICK + READY, typed, 1))
     expect_equal("How often the controller was told to give up on its orders", 1, len(stopped))
@@ -435,8 +451,8 @@ def usb_steps_named_in_time(run, evidence):
     more, file = debugging_words(run.new_folder())
     with start_test_copy(run, evidence, *more, *keyboard("one")) as pc:
         screens.append(pc)
-        first_look = lambda: compare("Controller 1: asking the firmware to let go")  # noqa: E731
-        with ChangedAnswers(run.project, evidence, file, change, first_look):
+        first_step = partial(compare, "Controller 1: asking the firmware to let go")
+        with ChangedAnswers(run.project, evidence, file, change, first_step):
             if not is_ready.wait(START_LIMIT):
                 raise Failure("minos never came to the keyboard's lights.")
     if wrong:
@@ -460,7 +476,7 @@ def usb_crash_names_the_step(run, evidence):
             controller.debugger.go_astray(nowhere)
         return None
 
-    start = lambda *words: start_test_copy(run, evidence, *words)  # noqa: E731
+    start = test_copy(run, evidence)
     with changed(run, evidence, change, *keyboard("one"), start=start) as (pc, _):
         expected = crash_message([
             ("What   ", "Bad memory access: minos used memory it must not touch."),
@@ -504,7 +520,7 @@ def guarded(run, start, *words):
 )
 def usb_guard_left_on(run, evidence):
     """Normal minos, with only the USB keyboard."""
-    start = lambda *words: run.start(evidence, *words)  # noqa: E731
+    start = normal(run, evidence)
     with guarded(run, start, *keyboard("one"), *NO_PS2) as pc:
         pc.wait_for_prompt(1, START_LIMIT)
         run_on(pc, "one", "echo Hello")
@@ -523,7 +539,7 @@ def usb_photo_guard(run, evidence):
     controller = controller_rows(1, "00:02.0", "1b36:000d", "Ready, 8 ports", ports_in_use([1, 6]))
     key = "00 00 04 00 00 00 00 00"
     typed = NO_DATA + [keyboard_row("1-6", 2, key, "a")]
-    start = lambda *words: start_test_copy(run, evidence, *words)  # noqa: E731
+    start = test_copy(run, evidence)
 
     def look(pc, state, result):
         """Presses a key and compares the whole screen."""
