@@ -361,6 +361,11 @@ fn a_keyboard_that_does_not_want_two_of_the_requests_still_types() {
             let lights = pc.controllers[0].orders_like(|order| is_request(order, 0x09));
             let expected = usize::from(!(is_silent && request == 0x0a));
             assert_eq!(lights.len(), expected, "{request:#x}: {wrong:?}");
+            // A refusal stops the control channel, so that is cleared at once (4.6.8).
+            let cleared =
+                pc.controllers[0].orders_like(|order| matches!(order, Order::ClearRefusal { .. }));
+            let expected = usize::from(matches!(wrong, Wrong::Code(_)));
+            assert_eq!(cleared.len(), expected, "{request:#x}: {wrong:?}");
         }
     }
 }
