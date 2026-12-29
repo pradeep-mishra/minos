@@ -8,7 +8,7 @@
 
 mod played_usb;
 
-use std::fs;
+use std::{env, fs};
 
 use played_usb::{
     Controller, Device, KEYBOARD, MOUSE, Pc, Port, Ps2, STICK, TABLET, Wrong, controller_with,
@@ -16,11 +16,12 @@ use played_usb::{
 };
 use shared::crash_message::{self, CrashCause};
 use shared::key_meeting::KeyCodes;
+use shared::text_screen::Ink;
 use shared::usb::{
-    ControllerFacts, GuardFacts, GuardResult, GuardState, Order, PciPlace, PortNumber, Speed, Step,
-    StepSubject,
+    ControllerFacts, GuardFacts, GuardResult, GuardState, Message, Order, PciPlace, PortNumber,
+    Speed, Step, StepSubject,
 };
-use shared_library_tests::{Reading, TestScreen};
+use shared_library_tests::TestScreen;
 
 /// The two sizes of the pictures. The bigger ones show a PC like the Legion, with a second
 /// controller and two memory guards.
@@ -41,13 +42,20 @@ impl Size {
     }
 }
 
+/// Where to keep a picture of each screen compared here, if anybody asked for them.
+const PICTURE_FOLDER: &str = "MINOS_PICTURE_FOLDER";
+
 /// Compares a screen with its picture.
-fn assert_as_chosen(reading: &Reading, name: &str, size: Size) {
+fn assert_as_chosen(screen: &TestScreen, name: &str, size: Size) {
     let ending = if size == Size::Large {
         "-2560x1600"
     } else {
         ""
     };
+    if let Ok(folder) = env::var(PICTURE_FOLDER) {
+        screen.save_picture(&format!("{folder}/{name}{ending}.ppm"));
+    }
+    let reading = screen.read();
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/chosen_screens");
     let file = format!("{folder}/{name}{ending}.txt");
     let chosen = fs::read_to_string(&file).unwrap_or_else(|error| panic!("{file}: {error}"));
@@ -174,14 +182,14 @@ fn from_looking_to_finished_and_after_keys() {
         {
             pc.look();
         }
-        assert_as_chosen(&pc.read(), "usb-test-copy-looking", size);
+        assert_as_chosen(pc.test_screen(), "usb-test-copy-looking", size);
 
         pc.run_to_prompt();
         pc.look();
-        assert_as_chosen(&pc.read(), "usb-test-copy-listening", size);
+        assert_as_chosen(pc.test_screen(), "usb-test-copy-listening", size);
         let finished = pc.run_to_finish();
         assert!(finished < 5000, "it took {finished} ms");
-        assert_as_chosen(&pc.read(), "usb-test-copy-finished", size);
+        assert_as_chosen(pc.test_screen(), "usb-test-copy-finished", size);
 
         for _ in 0..3 {
             pc.controller().send(6, &report(0, &[4]));
@@ -189,10 +197,10 @@ fn from_looking_to_finished_and_after_keys() {
             pc.controller().send(6, &report(0, &[]));
             pc.run_for(50);
         }
-        assert_as_chosen(&pc.read(), "usb-test-copy-after-keys", size);
+        assert_as_chosen(pc.test_screen(), "usb-test-copy-after-keys", size);
         pc.round = 100;
         pc.run_for(5 * 60_000);
-        assert_as_chosen(&pc.read(), "usb-test-copy-after-keys", size);
+        assert_as_chosen(pc.test_screen(), "usb-test-copy-after-keys", size);
     }
 }
 
@@ -225,7 +233,7 @@ fn keys_of_every_sort() {
         pc.look();
         pc.controller().pull_out(6);
         pc.run_for(10);
-        assert_as_chosen(&pc.read(), "usb-test-copy-keys-of-every-sort", size);
+        assert_as_chosen(pc.test_screen(), "usb-test-copy-keys-of-every-sort", size);
     }
 }
 
@@ -258,7 +266,7 @@ fn devices_that_failed() {
         });
         let mut pc = usual_pc(size, controller);
         pc.run_to_finish();
-        assert_as_chosen(&pc.read(), "usb-test-copy-failed-device", size);
+        assert_as_chosen(pc.test_screen(), "usb-test-copy-failed-device", size);
     }
 }
 
@@ -276,7 +284,11 @@ fn controllers_that_failed() {
             &[],
         );
         only_one.run_to_finish();
-        assert_as_chosen(&only_one.read(), "usb-test-copy-failed-controller", size);
+        assert_as_chosen(
+            only_one.test_screen(),
+            "usb-test-copy-failed-controller",
+            size,
+        );
 
         let devices = [
             (1, Device::legion_lights()),
@@ -297,7 +309,7 @@ fn controllers_that_failed() {
         );
         one_of_two.run_to_finish();
         assert_as_chosen(
-            &one_of_two.read(),
+            one_of_two.test_screen(),
             "usb-test-copy-one-failed-controller",
             size,
         );
@@ -321,7 +333,7 @@ fn a_guard_that_stays_on_and_a_controller_that_answers_nothing() {
         let mut pc =
             Pc::with_others(vec![controller], Ps2::Silent, &[], &guards).with_screen(width, height);
         pc.run_to_finish();
-        assert_as_chosen(&pc.read(), "usb-test-copy-guard-on", size);
+        assert_as_chosen(pc.test_screen(), "usb-test-copy-guard-on", size);
     }
 }
 
@@ -337,7 +349,11 @@ fn nothing_attached_and_no_controller() {
             &[],
         );
         nothing.run_to_finish();
-        assert_as_chosen(&nothing.read(), "usb-test-copy-nothing-attached", size);
+        assert_as_chosen(
+            nothing.test_screen(),
+            "usb-test-copy-nothing-attached",
+            size,
+        );
 
         let older = ControllerFacts {
             place: PciPlace {
@@ -353,7 +369,7 @@ fn nothing_attached_and_no_controller() {
         let mut none =
             Pc::with_others(vec![], Ps2::Answers(1), &[older], &[]).with_screen(width, height);
         none.run_to_finish();
-        assert_as_chosen(&none.read(), "usb-test-copy-no-controller", size);
+        assert_as_chosen(none.test_screen(), "usb-test-copy-no-controller", size);
     }
 }
 
@@ -399,7 +415,7 @@ fn late_devices_and_one_not_reached() {
         let now = pc.now;
         pc.controller().plug_in(6, &Device::legion_keyboard(), now);
         assert_eq!(pc.run_to_finish(), 30_000);
-        assert_as_chosen(&pc.read(), "usb-test-copy-late-and-not-reached", size);
+        assert_as_chosen(pc.test_screen(), "usb-test-copy-late-and-not-reached", size);
     }
 }
 
@@ -442,7 +458,7 @@ fn more_devices_than_fit() {
             &[],
         );
         pc.run_to_finish();
-        assert_as_chosen(&pc.read(), "usb-test-copy-more-than-fits", size);
+        assert_as_chosen(pc.test_screen(), "usb-test-copy-more-than-fits", size);
     }
 }
 
@@ -462,7 +478,7 @@ fn a_crash_names_the_usb_step_it_happened_at() {
             address: 0x0dea_dbee_f000,
         };
         crash_message::show(test.picture(), cause, Some(step));
-        assert_as_chosen(&test.read(), "crashed-usb-test-copy", size);
+        assert_as_chosen(&test, "crashed-usb-test-copy", size);
     }
 }
 
@@ -483,6 +499,98 @@ fn a_keyboard_and_a_stick_in_one_device_fit_on_the_smallest_screen() {
             "        1-1      0001:0002  full  3.1.1 3.1.2 8.6.80  Ready as a keyboard",
             "                                  3.0.0 255.255.255",
             "                                  14.1.1",
+        ]
+    );
+}
+
+#[test]
+fn each_message_stands_between_the_opening_and_the_prompt() {
+    for (message, name) in [
+        (Message::NoKeyboard, "opening-no-keyboard"),
+        (Message::KeyboardFailed, "opening-usb-keyboard-failed"),
+        (Message::DeviceFailed, "opening-usb-device-failed"),
+        (Message::ControllerFailed, "opening-usb-controller-failed"),
+    ] {
+        // Around the message stands what the kernel's prompt draws.
+        let test = TestScreen::new(1280, 800);
+        let mut screen = test.text_screen();
+        screen.print(Ink::Typed, "minos");
+        screen.end_line();
+        screen.print(Ink::Text, "Type ");
+        screen.print(Ink::Typed, "help");
+        screen.print(Ink::Text, " and press Enter to see every command.");
+        screen.end_line();
+        screen.end_line();
+        message.print(&mut screen);
+        screen.end_line();
+        screen.start_typed_line(1);
+        assert_as_chosen(&test, name, Size::Small);
+    }
+}
+
+#[test]
+fn once_it_has_finished_no_row_moves() {
+    let devices = [
+        (1, Device::legion_keyboard()),
+        (2, Device::mouse()),
+        (3, Device::legion_lights()),
+    ];
+    let mut pc = usual_pc(Size::Small, controller_with(&devices));
+    pc.run_to_finish();
+    let before = pc.read().words;
+    // One more is plugged in, one is pulled out, and one of the keyboards.
+    let now = pc.now;
+    pc.controller().plug_in(5, &Device::legion_keyboard(), now);
+    pc.controller().pull_out(2);
+    pc.controller().pull_out(3);
+    pc.run_for(3000);
+    let mut expected = before.clone();
+    let row = expected
+        .iter()
+        .rposition(|row| row.starts_with("        1-3 "))
+        .expect("the keyboard is listed");
+    expected[row] = "      > 1-3      0 times    Reading failed: pulled out.".to_owned();
+    assert_eq!(pc.read().words, expected);
+}
+
+#[test]
+fn a_pc_with_many_memory_guards_shows_those_for_usb() {
+    let guard = |number: u64, result| GuardFacts {
+        address: 0xfed9_0000 + number * 0x1000,
+        before: ON,
+        result,
+    };
+    let guards = [
+        guard(0, GuardResult::GraphicsOnly),
+        guard(1, GuardResult::NotForUsb),
+        guard(2, GuardResult::NotForUsb),
+        guard(3, GuardResult::SwitchedOff),
+    ];
+    let mut pc = Pc::with_others(vec![], Ps2::Silent, &[], &guards).with_screen(1280, 800);
+    pc.run_to_finish();
+    let words = pc.read().words;
+    let first = words
+        .iter()
+        .position(|row| row.contains("Memory guard"))
+        .expect("there is a row about them");
+    assert_eq!(
+        words[first..first + 3],
+        [
+            "        Memory guard fed93000 c0000000/0 Was on, switched off",
+            "                     3 more are not for USB.",
+            "        PS/2         Does not answer",
+        ]
+    );
+
+    // Two of them have a row each, whatever they are for.
+    let guards = &guards[..2];
+    let mut pc = Pc::with_others(vec![], Ps2::Silent, &[], guards).with_screen(1280, 800);
+    pc.run_to_finish();
+    assert_eq!(
+        pc.read().words[first..first + 2],
+        [
+            "        Memory guard fed90000 c0000000/0 Graphics only, left alone",
+            "                     fed91000 c0000000/0 Not for USB, left alone",
         ]
     );
 }
