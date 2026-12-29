@@ -7,7 +7,9 @@ in the code explain how an operating system works.
 It runs on a 64-bit Intel or AMD PC that starts with UEFI, as nearly all PCs since 2012 do. On a Mac
 you try it in an emulator, a program that imitates such a PC.
 
-So far minos has run only in the emulator. Nobody has tried it on a real PC yet.
+minos has been started on one real PC so far, a Lenovo Legion Pro 5 laptop. It started, but the
+laptop's own keyboard, which is a USB one inside, did not type. minos has its own USB keyboard driver
+since then. That driver has run only in the emulator yet.
 
 ## Install the tools
 
@@ -132,13 +134,72 @@ Good to know:
 - minos expects a US keyboard. On another one, some keys type a different character.
 - A line holds 200 characters. `history` keeps the latest 100 commands.
 
+## Type on a USB keyboard
+
+```
+cargo run start -device usb-kbd
+```
+
+This starts minos in a PC with a USB keyboard. What you type in the window then goes to that one.
+
+Which USB keyboards work, on a real PC too:
+
+- Those that offer the simple form of data every PC's firmware understands ("boot protocol"), as
+  nearly all do.
+- Plugged straight into the PC, on a USB 3 controller, the usual kind since about 2015. A keyboard
+  behind a hub does not work yet.
+- There when minos starts. After you plug one in, switch the PC off and on again.
+- Several at once, and together with a built-in PS/2 keyboard.
+
+A laptop's own keyboard may be of either kind, USB or PS/2. minos says nothing about keyboards when
+all is well. If something is wrong, one of two messages stands above the first prompt:
+
+| Message | What to do |
+|---|---|
+| `minos found no keyboard it can use.` | Plug a USB keyboard straight into the PC, then switch it off and on again. |
+| `minos could not make a USB keyboard ready.` | Switch the PC off and on again. If the message comes back, start the USB test copy, as below, to see why. Other keyboards may still work. |
+
+The second message can also begin with `minos could not make a USB device ready.` or
+`minos could not start a USB controller.` A keyboard may be behind either, and the advice is the same.
+
+## See what minos finds on USB
+
+```
+cargo run usb-test
+```
+
+This builds an image of its own, `image/minos-usb-test.img`, and starts it. In place of the prompt,
+this USB test copy shows on one screen each step minos takes on USB, and how far each device came. You
+need no keyboard for it. To try it with one, add `-device usb-kbd` to the command.
+
+When a keyboard does not work on a real PC, this is how to find out why:
+
+1. Put the test copy on a stick as in "Put it on a USB stick", with `minos-usb-test.img` in place of
+   `minos.img`.
+2. Start the PC from the stick. Wait for `minos has finished looking.`, half a minute at most. If it
+   never comes, go on all the same: the row `Now` names the step where minos stopped.
+3. Photograph the whole screen.
+4. Press the A key three times on the keyboard you want to use, and photograph the screen again.
+5. Hold the power button until the PC goes dark. In the emulator, press Control and C in Terminal.
+
+What stands out on the screen, with a `>` before it, is what failed or where minos is. Under
+`Result`, each device is one of these:
+
+| Result | Meaning |
+|---|---|
+| `Ready as a keyboard` | It types. Its row further down counts what comes from it. |
+| `No keyboard` | Something else, such as the stick. |
+| `May be a keyboard` | It does not offer the simple form of data that minos reads. |
+| `Failed` | The row below names the step and the reason. |
+| `Not reached in time` | minos had no time left for it. |
+
 ## See a crash
 
 ```
 cargo run crash-test
 ```
 
-This builds a second image, `image/minos-crash-test.img`, and starts it. It is the same minos with
+This builds another image, `image/minos-crash-test.img`, and starts it. It is the same minos with
 one more command, `crash`, which breaks minos on purpose. The screen then says what went wrong:
 
 | Type | What happens |
@@ -153,7 +214,7 @@ C together to end the emulator. Then start again to try the next one.
 
 ## Put it on a USB stick
 
-Nobody has tried these steps yet, neither writing a stick nor starting a real laptop from it.
+These steps have worked once, up to minos's prompt on a Legion Pro 5 laptop.
 
 **This erases everything on the stick.** minos itself never writes to a disk, neither the stick nor
 the PC's own.
@@ -173,6 +234,8 @@ the PC's own.
    sudo dd if=image/minos.img of=/dev/rdiskN bs=4m
    ```
 
+   For the USB test copy, write `image/minos-usb-test.img` instead.
+
    It asks for your Mac's password, shows nothing while you type it, and is silent until it is done.
    The Mac may then say that it cannot read the disk. That is expected; choose Eject. If it says
    nothing, eject the stick yourself before you pull it out: `diskutil eject /dev/diskN`.
@@ -183,8 +246,8 @@ the PC's own.
 5. Start the laptop from the stick. The key for choosing it is often F12, F9 or Esc.
 6. When you are done, type `shutdown`, take the stick out and **turn Secure Boot back on**.
 
-The laptop's built-in keyboard may not work: some newer laptops connect it in a way minos does not
-support. USB keyboards do not work either. The next section says how to get out.
+If a keyboard does not type, "Type on a USB keyboard" says which ones work and what to do. The next
+section says how to get out.
 
 ## When something fails
 
@@ -211,15 +274,16 @@ If the emulator no longer reacts, press Control and C together in Terminal. That
 | `date takes no extra words.` | Type the command on its own. |
 | `minos cannot start.` and a kernel file that is missing, cut short or damaged | Build the image again. If you use a stick, write it again too. |
 | `minos cannot start.` and another reason | Do what the last line on the screen says. |
+| A message about a USB keyboard, device or controller | See the table in "Type on a USB keyboard". |
 | `minos has crashed.` | Switch the PC off and on again. In the emulator, press Control and C in Terminal. |
 
-**On a laptop.** This is advice, not experience: nobody has tried it yet.
+**On a laptop.** Most of this is advice, not experience.
 
 | What you see | What to do |
 |---|---|
 | Windows starts, or the laptop refuses the stick | Check that Secure Boot is off. Choose the stick again with the start key. If that does not help, write the stick again. |
 | Windows asks for a BitLocker key | Type the recovery key from step 3. |
-| The keyboard does nothing | minos does not support it. Switch off as in the next row. |
+| The keyboard does nothing | Do what the message above the prompt says. If there is none, start the USB test copy, as in "See what minos finds on USB". Switch off as in the next row. |
 | `shutdown` or `reboot` does nothing | Hold the power button until the laptop switches off. |
 
 However you stop, take the stick out and turn Secure Boot back on. The laptop then starts as before.
