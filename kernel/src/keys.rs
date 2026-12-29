@@ -36,6 +36,9 @@ impl Keys {
                 key = self.decoder.decode(code);
             }
             usb.decisions().key_understood(from, codes, key);
+            // A PS/2 keyboard may have switched it as well. The light is on the USB ones.
+            usb.decisions()
+                .show_caps_lock(self.decoder.is_caps_lock_on());
             if key.is_some() {
                 return key;
             }

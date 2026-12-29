@@ -4,9 +4,9 @@
 
 use shared::usb::Speed;
 use shared::usb::entries::{
-    DEVICE_ITSELF, Data, Entry, Event, KeyChannel, PARTS_OF_NEW_DEVICE, PARTS_TO_CORRECT,
-    PortState, bytes_that_came, code, context_size, control_channel_context, device_context,
-    device_context_with, news_piece, parts_to_open, place_in_input, speed_number,
+    DEVICE_ITSELF, Data, Entry, Event, HubsBetween, KeyChannel, PARTS_OF_NEW_DEVICE,
+    PARTS_TO_CORRECT, PortState, bytes_that_came, code, context_size, control_channel_context,
+    device_context, device_context_with, news_piece, parts_to_open, place_in_input, speed_number,
     working_page_count,
 };
 
@@ -308,7 +308,10 @@ fn the_control_channel_has_a_usual_length_of_8_and_three_tries() {
 
 #[test]
 fn a_device_names_its_speed_its_port_and_its_last_channel() {
-    assert_eq!(device_context(1, 6, 1), [1 << 27 | 1 << 20, 6 << 16, 0, 0]);
+    assert_eq!(
+        device_context(1, 6, HubsBetween::default(), 1),
+        [1 << 27 | 1 << 20, 6 << 16, 0, 0]
+    );
     // The controller has added the device's address and state; the last number is only its own.
     let current = [1 << 27 | 1 << 20, 6 << 16, 0, 2 << 27 | 5];
     let with_keys = [3 << 27 | 1 << 20, 6 << 16, 0, 0];

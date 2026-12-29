@@ -5,14 +5,16 @@
 //! one order to the controller. What is answered decides which comes next, and any step can fail.
 //!
 //! The order of the steps is the one of the standards: "xHCI" 1.2, section 4.3, for everything up
-//! to the setup, and HID 1.11, section 7.2, for what a keyboard is told.
+//! to the setup, HID 1.11, section 7.2, for what a keyboard is told, and USB 2.0, section 11, for
+//! what a hub is asked and told.
 
 use super::descriptions::{
     self, DEVICE_BYTES, FIRST_BYTES, KeyPart, Kinds, Parts, SETUP_HEAD_BYTES,
 };
-use super::entries::PortState;
+use super::entries::{HubsBetween, PortState, Translator};
 use super::findings::{Failure, Reason};
-use super::{Answer, Moment, Order, Place, Speed};
+use super::hubs::{self, HubFacts, Switch};
+use super::{Answer, Moment, Order, Place, Speed, Way};
 
 /// How long the reset of a port may take. The device needs 10 to 20 ms of it (USB 2.0, 7.1.7.5).
 const RESET_LIMIT: Moment = 200;
@@ -24,6 +26,26 @@ struct Rests {
     after_reset: Moment,
     /// After it was given an address (USB 2.0, 9.2.6.3: 2 ms).
     after_address: Moment,
+}
+
+/// A request of the sort only keyboards and their like know ("SET_..." of HID 7.2), to the part that
+/// is the keyboard. `what` and `value` are the standard's numbers.
+fn tell_keyboard(place: Place, part: u8, what: u8, value: [u8; 2], byte: Option<u8>) -> Order {
+    let length = u8::from(byte.is_some());
+    Order::Tell {
+        place,
+        request: [0x21, what, value[0], value[1], part, 0, length, 0],
+        byte,
+    }
+}
+
+/// Tells a keyboard which of its lights are on ("SET_REPORT", kind 2: what goes to the keyboard). In
+/// the simple form that is one byte with a bit for each light (HID 7.2.2, B.1). minos only uses the
+/// one for Caps Lock.
+pub(super) fn set_lights(place: Place, part: u8, caps_lock: bool) -> Order {
+    const CAPS_LOCK: u8 = 1 << 1;
+    let lights = if caps_lock { CAPS_LOCK } else { 0 };
+    tell_keyboard(place, part, 0x09, [0, 2], Some(lights))
 }
 
 /// The first try is as quick as the standard allows.
@@ -85,18 +107,35 @@ enum Stage {
     /// The device did not want that. It does not matter, but its control channel has to be made
     /// usable again.
     ClearAfterChangesOnly,
-    /// Switches its lights off. Some keyboards send nothing until their lights were set.
+    /// Sets its lights, for Caps Lock as it is now. Some keyboards send nothing until their lights
+    /// were set.
     SetLights,
     /// The same as after "changes only".
     ClearAfterLights,
+    /// Of a hub: asks how many ports it has.
+    AskForPorts,
+    /// Tells the controller that it is a hub.
+    SayItIsHub,
+    /// Switches the power of its ports on, one after the other (11.11). Without it nothing plugged
+    /// in there shows.
+    SwitchPortOn {
+        /// The port.
+        port: u8,
+    },
     /// Hands over the empty reports, the last step.
     HandOverReports,
 }
 
 impl Stage {
     /// The step in words, as the test copy shows it.
-    fn words(self) -> &'static str {
+    fn words(self, is_hub: bool) -> &'static str {
         match self {
+            Stage::AskForPorts | Stage::SayItIsHub => ASKING_FOR_PORTS,
+            Stage::SwitchPortOn { .. } => "switching its ports on",
+            // A hub has no keys. What its channel brings is news about its ports, and opening it is
+            // the first half of what its setup takes.
+            Stage::OpenKeyChannel if is_hub => "choosing its setup",
+            Stage::HandOverReports if is_hub => "switching its ports on",
             Stage::ResetPort | Stage::PortComesBack { .. } => "resetting the port",
             Stage::AskForNumber => "asking for a device number",
             Stage::GiveAddress => "giving it an address",
@@ -115,15 +154,20 @@ impl Stage {
     }
 }
 
+/// The words while minos asks a hub for its ports, also for the whole time it is in use.
+pub(super) const ASKING_FOR_PORTS: &str = "asking for its ports";
+
 /// What a try has come to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Progress {
     /// It is not over.
     GoesOn,
-    /// The device is no keyboard minos can read, and is not asked anything more.
+    /// The device is no keyboard minos can read and no hub, and is not asked anything more.
     NotReadable,
     /// Its keys type.
     Ready,
+    /// It is a hub, and tells what happens at its ports.
+    HubReady(HubFacts),
     /// A step failed.
     Failed(Failure),
 }
@@ -131,8 +175,10 @@ pub(super) enum Progress {
 /// One try.
 #[derive(Debug)]
 pub(super) struct DeviceSteps {
-    /// The port the device is plugged into.
-    pub(super) port: u8,
+    /// The way to the port the device is plugged into.
+    pub(super) way: Way,
+    /// The hub that translates for it, if it turns out to be slower than 480 Mb/s.
+    possible_translator: Option<Translator>,
     /// The memory it gets.
     pub(super) place: Place,
     /// The number the controller gave it. 0 until then.
@@ -153,8 +199,12 @@ pub(super) struct DeviceSteps {
     pub(super) kinds: Kinds,
     /// The number of the setup it described.
     setup: u8,
-    /// The part that is a keyboard.
-    key_part: KeyPart,
+    /// The part that is a keyboard or a hub.
+    pub(super) key_part: KeyPart,
+    /// What it says about its ports, if it is a hub.
+    hub: Option<HubFacts>,
+    /// Whether its light for Caps Lock was switched on.
+    pub(super) is_lit: bool,
     /// Whether it left a request without an answer. Then its control channel is left alone.
     pub(super) is_silent: bool,
 }
@@ -162,13 +212,15 @@ pub(super) struct DeviceSteps {
 impl DeviceSteps {
     /// Begins a try. A USB 3 port switches itself on and needs no reset, unless it got stuck.
     pub(super) fn new(
-        (port, state): (u8, PortState),
+        (way, state): (Way, PortState),
+        possible_translator: Option<Translator>,
         place: Place,
         needs_reset: bool,
         is_first: bool,
     ) -> Self {
         let mut steps = DeviceSteps {
-            port,
+            way,
+            possible_translator,
             place,
             device: 0,
             rests: if is_first { FIRST_TRY } else { LATER_TRIES },
@@ -186,6 +238,8 @@ impl DeviceSteps {
                 burst: 0,
                 interval: 0,
             },
+            hub: None,
+            is_lit: false,
             is_silent: false,
         };
         if !needs_reset {
@@ -196,12 +250,26 @@ impl DeviceSteps {
 
     /// The step under way, in words.
     pub(super) fn words(&self) -> &'static str {
-        self.stage.words()
+        self.stage.words(self.is_hub())
     }
 
-    /// The channel its keys come through.
-    pub(super) fn key_channel(&self) -> u8 {
-        self.key_part.channel
+    /// Whether it is a hub minos can use. The USB 3 half of one never has a keyboard on it. And
+    /// behind five hubs no further one may stand (4.1.1): the controller has no way to name what is
+    /// plugged into that (6.2.2 of its standard).
+    fn is_hub(&self) -> bool {
+        self.kinds.has_hub()
+            && !self.kinds.has_keyboard()
+            && self.speed != Some(Speed::Super)
+            && self.way.behind(1).is_some()
+    }
+
+    /// The hubs between the controller and the device.
+    pub(super) fn hubs(&self) -> HubsBetween {
+        let is_slower = matches!(self.speed, Some(Speed::Low | Speed::Full));
+        HubsBetween {
+            route: self.way.route(),
+            translator: self.possible_translator.filter(|_| is_slower),
+        }
     }
 
     /// Whether its port is being reset. Until that is over the port may lose the device for a
@@ -229,13 +297,19 @@ impl DeviceSteps {
     }
 
     /// The order for the next step. None while there is something to wait for. An error if that
-    /// took too long.
-    pub(super) fn next_order(&self, now: Moment) -> Result<Option<Order>, Failure> {
+    /// took too long. [`Order::ResetPort`] always means the port the device is in, also if that is
+    /// one of a hub. `caps_lock` says whether Caps Lock is on.
+    pub(super) fn next_order(
+        &mut self,
+        now: Moment,
+        caps_lock: bool,
+    ) -> Result<Option<Order>, Failure> {
         if now < self.rest_until {
             return Ok(None);
         }
-        let &DeviceSteps {
-            port,
+        let hubs = self.hubs();
+        let &mut DeviceSteps {
+            way,
             place,
             device,
             message_size,
@@ -244,22 +318,7 @@ impl DeviceSteps {
             ..
         } = self;
         let ask = |request| Order::Ask { place, request };
-        // A request of the sort only keyboards and their like know ("SET_..." of HID 7.2), to the
-        // part that is the keyboard. `what` and `value` are the standard's numbers.
-        let tell_keyboard = |what, value: [u8; 2], byte: Option<u8>| Order::Tell {
-            place,
-            request: [
-                0x21,
-                what,
-                value[0],
-                value[1],
-                key_part.part,
-                0,
-                u8::from(byte.is_some()),
-                0,
-            ],
-            byte,
-        };
+        let port = way.first();
         let order = match self.stage {
             Stage::ResetPort => Order::ResetPort { port },
             Stage::PortComesBack { since, has_ended } => {
@@ -279,6 +338,7 @@ impl DeviceSteps {
                 place,
                 device,
                 port,
+                hubs,
                 speed: self.known_speed(),
                 message_size,
             },
@@ -305,13 +365,32 @@ impl DeviceSteps {
                 byte: None,
             },
             // "SET_PROTOCOL", value 0: the simple form (HID 7.2.6).
-            Stage::AskForSimpleForm => tell_keyboard(0x0b, [0, 0], None),
+            Stage::AskForSimpleForm => tell_keyboard(place, key_part.part, 0x0b, [0, 0], None),
             // "SET_IDLE", value 0: never without a change (HID 7.2.4).
-            Stage::AskForChangesOnly => tell_keyboard(0x0a, [0, 0], None),
-            // "SET_REPORT", kind 2: what goes to the keyboard. In the simple form that is one byte
-            // with a bit for each light (HID 7.2.2, B.1).
-            Stage::SetLights => tell_keyboard(0x09, [0, 2], Some(0)),
+            Stage::AskForChangesOnly => tell_keyboard(place, key_part.part, 0x0a, [0, 0], None),
+            Stage::SetLights => {
+                self.is_lit = caps_lock;
+                set_lights(place, key_part.part, caps_lock)
+            }
             Stage::ClearAfterChangesOnly | Stage::ClearAfterLights => Order::ClearRefusal { place },
+            Stage::AskForPorts => ask(hubs::ask_for_hub()),
+            Stage::SayItIsHub => {
+                let facts = self.hub.ok_or(self.failure(Reason::Senseless))?;
+                Order::SayItIsHub {
+                    place,
+                    port_count: facts.port_count,
+                    think_time: if self.speed == Some(Speed::High) {
+                        facts.think_time
+                    } else {
+                        0
+                    },
+                }
+            }
+            Stage::SwitchPortOn { port } => Order::Tell {
+                place,
+                request: hubs::switch_on(Switch::Power, port),
+                byte: None,
+            },
             Stage::HandOverReports => Order::HandOverReports { place },
         };
         Ok(Some(order))
@@ -359,20 +438,35 @@ impl DeviceSteps {
             }
             (Stage::SetMessageSize, Answer::Done) => Stage::AskWhatItIs,
             (Stage::OpenKeyChannel, Answer::Done) => Stage::ChooseSetup,
+            (Stage::ChooseSetup, Answer::Done) if self.is_hub() => Stage::AskForPorts,
             (Stage::ChooseSetup, Answer::Done) => Stage::AskForSimpleForm,
             (Stage::AskForSimpleForm, Answer::Done) => Stage::AskForChangesOnly,
-            (Stage::HandOverReports, Answer::Done) => return Progress::Ready,
+            (Stage::SayItIsHub, Answer::Done) => self.stage_after_port(0),
+            (Stage::SwitchPortOn { port }, Answer::Done) => self.stage_after_port(port),
+            (Stage::HandOverReports, Answer::Done) => {
+                return self.hub.map_or(Progress::Ready, Progress::HubReady);
+            }
             (_, Answer::Bytes(bytes)) => match self.read(bytes) {
                 Some(next) => next,
                 None => return Progress::Failed(self.failure(Reason::Senseless)),
             },
             _ => return Progress::Failed(self.failure(Reason::Senseless)),
         };
-        if next == Stage::OpenKeyChannel && !self.kinds.has_keyboard() {
+        if next == Stage::OpenKeyChannel && !self.kinds.has_keyboard() && !self.is_hub() {
             return Progress::NotReadable;
         }
         self.stage = next;
         Progress::GoesOn
+    }
+
+    /// The step after a hub's port has been switched on: the next port, or the end.
+    fn stage_after_port(&self, port: u8) -> Stage {
+        let port_count = self.hub.map_or(0, |facts| facts.port_count);
+        if port < port_count {
+            Stage::SwitchPortOn { port: port + 1 }
+        } else {
+            Stage::HandOverReports
+        }
     }
 
     /// Reads what the device said, and gives the next step. Nothing if it makes no sense.
@@ -401,11 +495,15 @@ impl DeviceSteps {
                 self.setup = parts.setup;
                 match parts.key_part {
                     Some(key_part) => self.key_part = key_part,
-                    // A keyboard without a channel for its keys.
-                    None if parts.kinds.has_keyboard() => return None,
+                    // A keyboard without a channel for its keys, or a hub without one for its news.
+                    None if parts.kinds.has_keyboard() || self.is_hub() => return None,
                     None => {}
                 }
                 Some(Stage::OpenKeyChannel)
+            }
+            Stage::AskForPorts => {
+                self.hub = Some(HubFacts::read(bytes)?);
+                Some(Stage::SayItIsHub)
             }
             _ => None,
         }

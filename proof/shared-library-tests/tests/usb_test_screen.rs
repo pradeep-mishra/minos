@@ -19,7 +19,7 @@ use shared::key_meeting::KeyCodes;
 use shared::text_screen::Ink;
 use shared::usb::{
     ControllerFacts, GuardFacts, GuardResult, GuardState, Message, Order, PciPlace, PortNumber,
-    Ps2News, Speed, Step, StepSubject, UsbDecisions,
+    Ps2News, Speed, Step, StepSubject, UsbDecisions, Way,
 };
 use shared_library_tests::TestScreen;
 
@@ -467,6 +467,31 @@ fn more_devices_than_fit() {
 }
 
 #[test]
+fn hubs_and_the_keyboards_behind_them() {
+    for size in BOTH {
+        let first = Device::new(Speed::Full, (0x046a, 0x0023), 8, &[KEYBOARD]);
+        let second = Device::new(Speed::Full, (0x413c, 0x2113), 8, &[KEYBOARD, TABLET]);
+        let mut inner = Device::hub(Speed::High, vec![Some(second), None, None, None]);
+        // Its maker's number for it: the third byte from there on is the lower half.
+        inner.description[10] = 0x08;
+        let outer = Device::hub(Speed::High, vec![Some(first), None, Some(inner), None]);
+        let devices = [
+            (1, Device::legion_lights()),
+            (2, outer),
+            (6, Device::legion_keyboard()),
+            (11, camera()),
+            (19, Device::stick()),
+        ];
+        let mut pc = usual_pc(size, controller_with(&devices));
+        pc.run_to_finish();
+        pc.controller().send_behind(&[2, 1], &report(0, &[4]));
+        pc.controller().send_behind(&[2, 1], &report(0, &[]));
+        pc.look();
+        assert_as_chosen(pc.test_screen(), "usb-test-copy-hubs", size);
+    }
+}
+
+#[test]
 fn a_crash_names_the_usb_step_it_happened_at() {
     for size in BOTH {
         let (width, height) = size.pixels();
@@ -474,7 +499,7 @@ fn a_crash_names_the_usb_step_it_happened_at() {
         let step = Step {
             subject: StepSubject::Port(PortNumber {
                 controller: 1,
-                port: 6,
+                way: Way::to_port(6),
             }),
             words: "opening its key channel",
         };

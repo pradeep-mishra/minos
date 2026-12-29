@@ -20,6 +20,7 @@ mod descriptions;
 mod device_steps;
 pub mod entries;
 mod findings;
+mod hubs;
 mod messages;
 pub mod register_values;
 mod repeating;
@@ -33,7 +34,9 @@ use crate::key_meeting::KeyCodes;
 use crate::text_screen::TextScreen;
 
 use self::controller_steps::{Around, ControllerSteps};
-use self::entries::PortState;
+pub use self::hubs::request_to_forget;
+
+use self::entries::{HubsBetween, PortState};
 use self::findings::Findings;
 use self::reports::Keys;
 use self::test_screen::Drawn;
@@ -42,6 +45,8 @@ use self::test_screen::Drawn;
 pub const MOST_CONTROLLERS: usize = 8;
 /// The most devices on one controller at a time. Each has its own [`Place`].
 pub const MOST_PLACES: usize = 64;
+/// The most hubs there may be between a controller and a device (USB 2.0, 4.1.1).
+pub const MOST_HUBS: usize = 5;
 /// The longest answer a device may give, in bytes.
 pub const LONGEST_ANSWER: usize = 4096;
 
@@ -67,13 +72,94 @@ pub type Moment = u64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place(pub u8);
 
+/// The way from a controller to a port: the number of a port on the controller itself, then, for each
+/// hub on the way, that of the port on this hub. All count from 1, and what is not used is 0. In this
+/// order a hub comes right before everything behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Way([u8; MOST_HUBS + 1]);
+
+impl Way {
+    /// To a port on the controller itself.
+    pub const fn to_port(port: u8) -> Way {
+        let mut ports = [0; MOST_HUBS + 1];
+        ports[0] = port;
+        Way(ports)
+    }
+
+    /// To a port of the hub that is plugged in at the end of this way. None if there would be more
+    /// hubs on it than the standard allows.
+    pub fn behind(self, port: u8) -> Option<Way> {
+        let mut ports = self.0;
+        *ports.get_mut(self.length())? = port;
+        Some(Way(ports))
+    }
+
+    /// How many ports it leads through.
+    fn length(self) -> usize {
+        self.0.iter().take_while(|port| **port != 0).count()
+    }
+
+    /// The port on the controller itself.
+    fn first(self) -> u8 {
+        self.0[0]
+    }
+
+    /// The last port, the one it leads to.
+    fn last(self) -> u8 {
+        self.0[self.length().saturating_sub(1)]
+    }
+
+    /// The way to the hub the last port belongs to. None if that port is the controller's own.
+    fn hub(self) -> Option<Way> {
+        let last = self.length().checked_sub(1).filter(|last| *last > 0)?;
+        let mut ports = self.0;
+        ports[last] = 0;
+        Some(Way(ports))
+    }
+
+    /// Whether it leads through the hub at the end of another way.
+    fn is_behind(self, hub: Way) -> bool {
+        let length = hub.length();
+        self.length() > length && self.0[..length] == hub.0[..length]
+    }
+
+    /// The ports on the hubs, as the controller wants them: 4 bits for each, the hub nearest to it
+    /// lowest ("route string", 6.2.2, and USB 3.2, 8.9). There is no number above 15 for a port, so
+    /// all those have 15.
+    fn route(self) -> u32 {
+        const HIGHEST: u8 = 15;
+        let ports = self.0[1..].iter().zip(0..);
+        ports.fold(0, |route, (&port, place)| {
+            route | u32::from(port.min(HIGHEST)) << (4 * place)
+        })
+    }
+}
+
+impl Display for Way {
+    /// Writes it as Linux does, such as `2.3.1`.
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.first())?;
+        for port in &self.0[1..self.length().max(1)] {
+            write!(formatter, ".{port}")?;
+        }
+        Ok(())
+    }
+}
+
 /// A port: a socket for a device, or the wiring to one inside the PC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PortNumber {
     /// The controller it belongs to, counted from 1.
     pub controller: u8,
-    /// Its number on that controller, counted from 1.
-    pub port: u8,
+    /// The way there from that controller.
+    pub way: Way,
+}
+
+impl Display for PortNumber {
+    /// Writes it as Linux does, such as `1-6`, or behind hubs `1-2.1`.
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}-{}", self.controller, self.way)
+    }
 }
 
 /// How fast a device talks.
@@ -173,7 +259,7 @@ pub enum Order {
     /// Ask the controller for a number for a new device ("Enable Slot"). Answered by
     /// [`Answer::DeviceNumber`].
     AskForDeviceNumber {
-        /// The port it is plugged into. The standard ties the kind of number to it.
+        /// The controller's own port that it hangs on. The standard ties the kind of number to it.
         port: u8,
     },
     /// Give the device an address, and make its control channel ("Address Device").
@@ -182,8 +268,10 @@ pub enum Order {
         place: Place,
         /// The number the controller gave it.
         device: u8,
-        /// The port it is plugged into.
+        /// The controller's own port that it hangs on, straight or behind hubs.
         port: u8,
+        /// The hubs in between.
+        hubs: HubsBetween,
         /// How fast it talks.
         speed: Speed,
         /// The most bytes in one message on its control channel, as far as known.
@@ -213,6 +301,17 @@ pub enum Order {
         /// What goes with it, if anything.
         byte: Option<u8>,
     },
+    /// Tell a hub to forget a message of a device behind it that broke while the hub was translating
+    /// it ("CLEAR_TT_BUFFER"; USB 2.0, 11.17.5). Else the hub may keep the room for it for good. The
+    /// kernel puts the request together, because only the controller knows the device's address.
+    ForgetMessage {
+        /// The hub.
+        hub: Place,
+        /// The device. Its number must not have been given back yet.
+        device: Place,
+        /// Which way the message went.
+        from_device: bool,
+    },
     /// Make the control channel usable again after the device refused or a message went wrong
     /// ("Reset Endpoint").
     ClearRefusal {
@@ -234,6 +333,17 @@ pub enum Order {
         interval: u8,
         /// How fast it talks, which decides what the interval means.
         speed: Speed,
+    },
+    /// Tell the controller that a device is a hub, and what it has to know to reach the devices
+    /// behind it ("Configure Endpoint" once more). Comes before any of them gets an address.
+    SayItIsHub {
+        /// The hub.
+        place: Place,
+        /// How many ports it has.
+        port_count: u8,
+        /// How long it needs between two messages it translates, as it says it itself ("TT think
+        /// time"). Always 0 for a hub of 12 Mb/s, which translates nothing.
+        think_time: u8,
     },
     /// Hand over the empty reports, which the controller fills as keys are pressed. From here on
     /// [`News::Report`] comes, and the kernel hands each report over again by itself.
@@ -314,14 +424,14 @@ pub enum News<'a> {
         /// Its state now.
         state: PortState,
     },
-    /// A keyboard sent a report.
+    /// A keyboard sent a report, or a hub did about its ports.
     Report {
         /// The device.
         place: Place,
         /// The bytes that really came.
         bytes: &'a [u8],
     },
-    /// Nothing more comes from a keyboard: reading it went wrong.
+    /// Nothing more comes from a keyboard or a hub: reading it went wrong.
     ReadingStopped {
         /// The device.
         place: Place,
@@ -498,9 +608,7 @@ impl Display for Step {
             StepSubject::Controller(number) => write!(formatter, "Controller {number}")?,
             StepSubject::MemoryGuard => formatter.write_str("Memory guard")?,
             StepSubject::Ps2 => formatter.write_str("PS/2")?,
-            StepSubject::Port(PortNumber { controller, port }) => {
-                write!(formatter, "Port {controller}-{port}")?;
-            }
+            StepSubject::Port(port) => write!(formatter, "Port {port}")?,
             StepSubject::AllPorts => formatter.write_str("All ports")?,
         }
         write!(formatter, ": {}", self.words)
@@ -688,14 +796,22 @@ impl UsbDecisions {
         match from {
             KeySource::Ps2 => self.findings.ps2_codes(codes, key),
             KeySource::Usb { controller, place } => {
-                let port = usize::from(controller)
+                let way = usize::from(controller)
                     .checked_sub(1)
                     .and_then(|index| self.controllers.get(index))
-                    .and_then(|steps| steps.keyboard_port(place));
-                if let Some(port) = port {
-                    self.findings.usb_codes(controller, port, codes, key);
+                    .and_then(|steps| steps.keyboard_way(place));
+                if let Some(way) = way {
+                    let port = PortNumber { controller, way };
+                    self.findings.usb_codes(port, codes, key);
                 }
             }
+        }
+    }
+
+    /// Tells whether Caps Lock is on. The light for it follows on every USB keyboard.
+    pub fn show_caps_lock(&mut self, is_on: bool) {
+        for steps in &mut self.controllers {
+            steps.show_caps_lock(is_on);
         }
     }
 

@@ -10,7 +10,7 @@ use super::findings::{
     ControllerFinding, ControllerResult, DeviceFinding, DeviceResult, Findings, KeyboardFinding,
     Understood,
 };
-use super::{ControllerState, GuardResult, PortSet, Speed, Step};
+use super::{ControllerState, GuardResult, PortNumber, PortSet, Speed, Step};
 use crate::key_decoding::Key;
 use crate::text_screen::{FixedRow, Ink, TextScreen};
 
@@ -35,6 +35,10 @@ mod devices {
     /// How far it came.
     pub const RESULT: u32 = 46;
 }
+
+/// The longest name of a port that stands in the same row as what follows. One cell stays empty.
+const LONGEST_NAME: u32 = devices::NUMBERS - 1;
+const _: () = assert!(devices::NUMBERS == keyboards::TIMES);
 
 /// The columns of the table of keyboards.
 mod keyboards {
@@ -371,9 +375,9 @@ impl Page<'_> {
             .rows_left()
             .saturating_sub(keyboard_table_rows(findings) + LAST_ROWS);
         let choice = Choice::new(findings, room);
-        for (controller, port, device) in findings.devices() {
-            if choice.shows(controller, port, device) {
-                self.device(PortName(controller, port), device, findings.is_finished());
+        for device in findings.devices() {
+            if choice.shows(device) {
+                self.device(device, findings.is_finished());
             }
         }
         match choice.left_out {
@@ -390,8 +394,18 @@ impl Page<'_> {
         }
     }
 
+    /// Writes the name of a port into a row of its own, if it is too long to stand in the one that is
+    /// written next. Gives what stands there.
+    fn long_name(&mut self, ink: Ink, name: Option<PortNumber>, is_marked: bool) -> bool {
+        let long = name.filter(|name| length(name) > LONGEST_NAME);
+        if let Some(name) = long {
+            self.marked_row(is_marked).put(ink, name);
+        }
+        long.is_some()
+    }
+
     /// One device.
-    fn device(&mut self, name: PortName, device: &DeviceFinding, is_finished: bool) {
+    fn device(&mut self, device: &DeviceFinding, is_finished: bool) {
         let failure = match device.result {
             DeviceResult::Failed { failure, .. } => Some(failure),
             _ => None,
@@ -399,8 +413,13 @@ impl Page<'_> {
         let late = if device.is_late { ", late" } else { "" };
         let mut kinds = device.kinds.as_slice();
 
-        let mut row = self.marked_row(failure.is_some());
-        row.put(Ink::Text, name).at(devices::NUMBERS);
+        let is_marked = failure.is_some();
+        let has_own_row = self.long_name(Ink::Text, Some(device.port), is_marked);
+        let mut row = self.marked_row(is_marked && !has_own_row);
+        if !has_own_row {
+            row.put(Ink::Text, device.port);
+        }
+        row.at(devices::NUMBERS);
         if let Some((maker, number)) = device.numbers {
             row.put(Ink::Text, Numbers(maker, number));
         }
@@ -417,6 +436,10 @@ impl Page<'_> {
             DeviceResult::MayBeKeyboard => {
                 row.put(Ink::Text, format_args!("May be a keyboard{late}"))
             }
+            DeviceResult::Hub { port_count } => row.put(
+                Ink::Text,
+                format_args!("A hub with {port_count} ports{late}"),
+            ),
             DeviceResult::Failed { failure, port } => {
                 row.put(Ink::Mark, "Failed");
                 if let Some(code) = failure.code {
@@ -458,16 +481,16 @@ impl Page<'_> {
             .at(keyboards::UNDERSTOOD)
             .put(Ink::Quiet, "minos understood");
         if let Some(keyboard) = &findings.ps2.keyboard {
-            self.keyboard("PS/2", keyboard);
+            self.keyboard(None, keyboard);
         }
-        for (controller, port, device) in findings.devices() {
+        for device in findings.devices() {
             if let Some(keyboard) = &device.keyboard
-                && self.rows_left() > LAST_ROWS
+                && self.rows_left() >= LAST_ROWS + name_rows(device.port)
             {
-                self.keyboard(PortName(controller, port), keyboard);
+                self.keyboard(Some(device.port), keyboard);
             }
         }
-        if keyboard_count(findings) == 0 {
+        if keyboard_rows(findings) == 0 {
             let words = if findings.is_finished() {
                 "No keyboard is ready."
             } else {
@@ -477,16 +500,23 @@ impl Page<'_> {
         }
     }
 
-    /// What came from one keyboard.
-    fn keyboard(&mut self, name: impl Display, keyboard: &KeyboardFinding) {
+    /// What came from one keyboard. The one without a port is the PS/2 one.
+    fn keyboard(&mut self, port: Option<PortNumber>, keyboard: &KeyboardFinding) {
         let KeyboardFinding {
             times,
             understood,
             failure,
             ..
         } = keyboard;
-        let mut row = self.marked_row(failure.is_some());
-        row.put(Ink::Typed, name).at(keyboards::TIMES);
+        let is_marked = failure.is_some();
+        let has_own_row = self.long_name(Ink::Typed, port, is_marked);
+        let mut row = self.marked_row(is_marked && !has_own_row);
+        match port {
+            None => _ = row.put(Ink::Typed, "PS/2"),
+            Some(_) if has_own_row => {}
+            Some(port) => _ = row.put(Ink::Typed, port),
+        }
+        row.at(keyboards::TIMES);
         if *times == 0 && failure.is_none() {
             row.put(Ink::Text, "no key data has arrived yet");
             return;
@@ -537,24 +567,31 @@ impl Page<'_> {
     }
 }
 
-/// How many keyboards the lower table lists.
-fn keyboard_count(findings: &Findings) -> u32 {
-    let usb = findings
+/// How many rows the keyboards in the lower table take.
+fn keyboard_rows(findings: &Findings) -> u32 {
+    let usb: u32 = findings
         .devices()
-        .filter(|(_, _, device)| device.keyboard.is_some())
-        .count();
-    u32::from(findings.ps2.keyboard.is_some()) + usb as u32
+        .filter(|device| device.keyboard.is_some())
+        .map(|device| name_rows(device.port))
+        .sum();
+    u32::from(findings.ps2.keyboard.is_some()) + usb
+}
+
+/// How many rows the name of a port takes, with whatever stands beside or under it: 1, or 2 if it is
+/// long.
+fn name_rows(port: PortNumber) -> u32 {
+    1 + u32::from(length(port) > LONGEST_NAME)
 }
 
 /// How many rows that table takes, with the empty one above it and its heads.
 fn keyboard_table_rows(findings: &Findings) -> u32 {
-    2 + keyboard_count(findings).max(1)
+    2 + keyboard_rows(findings).max(1)
 }
 
 /// How many rows a device takes.
 fn rows_of(device: &DeviceFinding) -> u32 {
     let mut kinds = device.kinds.as_slice();
-    let mut rows = 1;
+    let mut rows = name_rows(device.port);
     take_kinds_for_one_row(&mut kinds);
     while !kinds.is_empty() {
         take_kinds_for_one_row(&mut kinds);
@@ -569,24 +606,25 @@ fn rows_of(device: &DeviceFinding) -> u32 {
 
 /// Which devices are shown when there is not room for all.
 struct Choice {
-    /// For each rank, the first port whose device is left out: that one and all behind it.
-    cuts: [Option<(u8, u8)>; Choice::RANKS],
+    /// For each rank, the first port whose device is left out: that one and all after it.
+    cuts: [Option<PortNumber>; Choice::RANKS],
     /// How many are left out.
     left_out: usize,
 }
 
 impl Choice {
     /// How many ranks there are.
-    const RANKS: usize = 5;
+    const RANKS: usize = 6;
 
     /// What makes room first has the lowest rank. Failures and keyboards go last.
     fn rank(device: &DeviceFinding) -> usize {
         match device.result {
             DeviceResult::NoKeyboard => 0,
             DeviceResult::None => 1,
-            DeviceResult::MayBeKeyboard => 2,
-            DeviceResult::Failed { .. } => 3,
-            DeviceResult::Ready => 4,
+            DeviceResult::Hub { .. } => 2,
+            DeviceResult::MayBeKeyboard => 3,
+            DeviceResult::Failed { .. } => 4,
+            DeviceResult::Ready => 5,
         }
     }
 
@@ -596,24 +634,16 @@ impl Choice {
             cuts: [None; Choice::RANKS],
             left_out: 0,
         };
-        let mut rows: u32 = findings
-            .devices()
-            .map(|(_, _, device)| rows_of(device))
-            .sum();
+        let mut rows: u32 = findings.devices().map(rows_of).sum();
         while rows + u32::from(choice.left_out > 0) > room {
-            let shown = findings
-                .devices()
-                .filter(|(controller, port, device)| choice.shows(*controller, *port, device));
+            let shown = findings.devices().filter(|device| choice.shows(device));
             // Of the lowest rank that is still shown, the last one.
-            let Some((controller, port, device)) =
-                shown.min_by_key(|(controller, port, device)| {
-                    let last_first = core::cmp::Reverse((*controller, *port));
-                    (Choice::rank(device), last_first)
-                })
+            let Some(device) =
+                shown.min_by_key(|device| (Choice::rank(device), core::cmp::Reverse(device.port)))
             else {
                 break;
             };
-            choice.cuts[Choice::rank(device)] = Some((controller, port));
+            choice.cuts[Choice::rank(device)] = Some(device.port);
             choice.left_out += 1;
             rows -= rows_of(device);
         }
@@ -621,8 +651,8 @@ impl Choice {
     }
 
     /// Whether a device is shown.
-    fn shows(&self, controller: u8, port: u8, device: &DeviceFinding) -> bool {
-        self.cuts[Choice::rank(device)].is_none_or(|cut| (controller, port) < cut)
+    fn shows(&self, device: &DeviceFinding) -> bool {
+        self.cuts[Choice::rank(device)].is_none_or(|cut| device.port < cut)
     }
 }
 
@@ -675,15 +705,6 @@ struct Numbers(u16, u16);
 impl Display for Numbers {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         write!(formatter, "{:04x}:{:04x}", self.0, self.1)
-    }
-}
-
-/// A port with its controller, such as `1-6`.
-struct PortName(u8, u8);
-
-impl Display for PortName {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}-{}", self.0, self.1)
     }
 }
 

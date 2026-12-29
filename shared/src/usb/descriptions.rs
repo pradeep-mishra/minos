@@ -11,6 +11,7 @@
 //!
 //! The numbers in brackets are sections of the USB 2.0 standard.
 
+use super::hubs::HUB;
 use super::{LONGEST_ANSWER, Speed};
 
 /// The kind numbers of a keyboard that offers the simple form of data ("boot protocol"): human
@@ -116,6 +117,8 @@ pub(super) struct Kinds {
     has_keyboard: bool,
     /// Whether one of them may be a keyboard that minos cannot read.
     may_have_keyboard: bool,
+    /// Whether one of them is a hub.
+    has_hub: bool,
 }
 
 impl Kinds {
@@ -127,6 +130,7 @@ impl Kinds {
         count: 0,
         has_keyboard: false,
         may_have_keyboard: false,
+        has_hub: false,
     };
 
     /// Those that are known.
@@ -145,10 +149,16 @@ impl Kinds {
         self.may_have_keyboard
     }
 
+    /// Whether one of the parts is a hub.
+    pub(super) fn has_hub(&self) -> bool {
+        self.has_hub
+    }
+
     /// Adds one, to the list only if there is room.
     fn add(&mut self, kind: [u8; 3]) {
         self.has_keyboard |= kind == KEYBOARD;
         self.may_have_keyboard |= kind[0] == HUMAN_INPUT && kind != MOUSE;
+        self.has_hub |= kind[0] == HUB;
         if let Some(room) = self.list.get_mut(usize::from(self.count)) {
             *room = kind;
             self.count += 1;
@@ -156,12 +166,12 @@ impl Kinds {
     }
 }
 
-/// The part of a device that is a keyboard minos can read.
+/// The part of a device that minos reads: a keyboard, or a hub with its news about its ports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct KeyPart {
     /// The part's number, which requests to it name.
     pub(super) part: u8,
-    /// The channel its keys come through ("interrupt IN endpoint"), such as `0x81`.
+    /// The channel its keys or its news come through ("interrupt IN endpoint"), such as `0x81`.
     pub(super) channel: u8,
     /// The most bytes in one message there.
     pub(super) size: u16,
@@ -176,7 +186,8 @@ pub(super) struct KeyPart {
 pub(super) struct Parts {
     /// The kinds of all of them.
     pub(super) kinds: Kinds,
-    /// The first that is a keyboard minos can read, with a channel for its keys.
+    /// The first that is a keyboard minos can read, with a channel for its keys. Of a device without
+    /// any, the first that is a hub, with a channel for its news.
     pub(super) key_part: Option<KeyPart>,
     /// The number of the setup they belong to ("configuration value"). Choosing it switches the
     /// device on.
@@ -194,8 +205,10 @@ impl Parts {
             key_part: None,
             setup: *description.get(5)?,
         };
-        // The part whose channels come next, while it is a keyboard.
-        let mut key_part = None;
+        let mut hub_part = None;
+        // The part whose channels come next, while it is a keyboard or a hub.
+        let mut part_read = None;
+        let mut part_number = 0;
         let mut rest = description;
         while let Some(&length) = rest.first() {
             let Some((piece, after)) = rest
@@ -217,7 +230,8 @@ impl Parts {
                     };
                     // A part may have other forms ("alternate settings"), but starts in the first.
                     let kind = [class, subclass, protocol];
-                    key_part = (form == 0 && kind == KEYBOARD).then_some(number);
+                    part_read = (form == 0 && (kind == KEYBOARD || class == HUB)).then_some(kind);
+                    part_number = number;
                     if form == 0 {
                         parts.kinds.add(kind);
                     }
@@ -226,23 +240,29 @@ impl Parts {
                     let &[_, _, channel, sort, low, high, interval, ..] = piece else {
                         return None;
                     };
-                    if let Some(part) = key_part
-                        && parts.key_part.is_none()
-                    {
+                    let room = match part_read {
+                        Some(KEYBOARD) => &mut parts.key_part,
+                        Some(_) => &mut hub_part,
+                        None => &mut None,
+                    };
+                    if room.is_none() {
                         let size = u16::from_le_bytes([low, high]);
-                        parts.key_part = key_channel(part, channel, sort, size, interval);
+                        *room = key_channel(part_number, channel, sort, size, interval);
                     }
                 }
                 _ => {}
             }
             rest = after;
         }
+        if !parts.kinds.has_keyboard() {
+            parts.key_part = hub_part;
+        }
         // What is missing may be the keyboard.
         (!is_short || parts.key_part.is_some()).then_some(parts)
     }
 }
 
-/// Makes a [`KeyPart`] of a keyboard's channel, if its keys come through it: it leads to the PC, and
+/// Makes a [`KeyPart`] of a channel, if keys or a hub's news come through it: it leads to the PC, and
 /// it is one the device is asked on again and again ("interrupt", 9.6.6).
 fn key_channel(part: u8, channel: u8, sort: u8, size: u16, interval: u8) -> Option<KeyPart> {
     /// Set in a channel's name when it leads to the PC.

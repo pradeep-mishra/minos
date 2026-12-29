@@ -7,8 +7,8 @@ use super::descriptions::Kinds;
 use super::entries::PortState;
 use super::reports::gains_a_key;
 use super::{
-    ControllerFacts, ControllerState, GuardFacts, MOST_CONTROLLERS, Message, Moment, NotPossible,
-    PROMPT_LIMIT, PortSet, Speed,
+    ControllerFacts, ControllerState, GuardFacts, MOST_CONTROLLERS, MOST_PLACES, Message, Moment,
+    NotPossible, PROMPT_LIMIT, PortNumber, PortSet, Speed, Way,
 };
 use crate::key_decoding::Key;
 use crate::key_meeting::KeyCodes;
@@ -134,6 +134,11 @@ pub(super) enum DeviceResult {
     NoKeyboard,
     /// It may be a keyboard, but does not offer the simple form of data.
     MayBeKeyboard,
+    /// It is a hub.
+    Hub {
+        /// How many ports it has.
+        port_count: u8,
+    },
     /// The last try failed.
     Failed {
         /// Where and why.
@@ -203,6 +208,8 @@ pub(super) enum Understood {
 /// What is known about whatever is plugged into a port.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DeviceFinding {
+    /// The port.
+    pub(super) port: PortNumber,
     /// Whether it belongs on the test copy's list: minos has begun with it, or never got to it.
     pub(super) is_listed: bool,
     /// Whether it is plugged in now.
@@ -222,17 +229,20 @@ pub(super) struct DeviceFinding {
 }
 
 impl DeviceFinding {
-    /// Nothing was found there.
-    const NONE: DeviceFinding = DeviceFinding {
-        is_listed: false,
-        is_there: false,
-        speed: None,
-        numbers: None,
-        kinds: Kinds::NONE,
-        result: DeviceResult::None,
-        is_late: false,
-        keyboard: None,
-    };
+    /// Nothing is known but that something was just plugged in.
+    const fn new(port: PortNumber) -> DeviceFinding {
+        DeviceFinding {
+            port,
+            is_listed: false,
+            is_there: true,
+            speed: None,
+            numbers: None,
+            kinds: Kinds::NONE,
+            result: DeviceResult::None,
+            is_late: false,
+            keyboard: None,
+        }
+    }
 
     /// Whether its keys type and go on coming.
     pub(super) fn is_ready_keyboard(&self) -> bool {
@@ -250,16 +260,79 @@ pub(super) struct Ps2Finding {
     pub(super) keyboard: Option<KeyboardFinding>,
 }
 
-/// A place for one device for each port a controller may have. Port 0 does not exist.
-type Devices = [DeviceFinding; 256];
+/// The most devices that are remembered: as many as all controllers have places for. When there are
+/// more, those that were pulled out are forgotten first.
+const MOST_DEVICES: usize = MOST_CONTROLLERS * MOST_PLACES;
+
+/// The devices, in the order of their ports. What is behind a hub comes right after it.
+#[derive(Debug)]
+struct Devices {
+    /// Them, and then what is not used.
+    list: [DeviceFinding; MOST_DEVICES],
+    /// How many there are.
+    count: usize,
+}
+
+impl Devices {
+    /// None.
+    const NONE: Devices = {
+        let port = PortNumber {
+            controller: 0,
+            way: Way::to_port(0),
+        };
+        Devices {
+            list: [DeviceFinding::new(port); MOST_DEVICES],
+            count: 0,
+        }
+    };
+
+    /// All of them.
+    fn as_slice(&self) -> &[DeviceFinding] {
+        &self.list[..self.count]
+    }
+
+    /// All of them, to change what is known.
+    fn as_mut_slice(&mut self) -> &mut [DeviceFinding] {
+        &mut self.list[..self.count]
+    }
+
+    /// The device in a port, if one was ever plugged in there.
+    fn get_mut(&mut self, port: PortNumber) -> Option<&mut DeviceFinding> {
+        let devices = self.as_mut_slice();
+        let index = devices.binary_search_by_key(&port, |device| device.port);
+        Some(&mut devices[index.ok()?])
+    }
+
+    /// Something was plugged into a port. It takes the place of what was there before. If there is no
+    /// room, it is not remembered.
+    fn put(&mut self, new: DeviceFinding) {
+        if let Some(known) = self.get_mut(new.port) {
+            *known = new;
+            return;
+        }
+        if self.count == MOST_DEVICES {
+            let Some(gone) = self.as_slice().iter().position(|device| !device.is_there) else {
+                return;
+            };
+            self.list.copy_within(gone + 1.., gone);
+            self.count -= 1;
+        }
+        let index = self
+            .as_slice()
+            .partition_point(|device| device.port < new.port);
+        self.list.copy_within(index..self.count, index + 1);
+        self.list[index] = new;
+        self.count += 1;
+    }
+}
 
 /// All of it.
 #[derive(Debug)]
 pub(super) struct Findings {
     /// The controllers, in the order they were found.
     controllers: [Option<ControllerFinding>; MOST_CONTROLLERS],
-    /// What is plugged into each of their ports.
-    devices: [Devices; MOST_CONTROLLERS],
+    /// What is plugged into their ports.
+    devices: Devices,
     /// The memory guards.
     guards: [Option<GuardFacts>; MOST_GUARDS],
     /// How many more guards there are, which minos has not looked at.
@@ -279,7 +352,7 @@ impl Findings {
     pub(super) const fn new() -> Findings {
         Findings {
             controllers: [None; MOST_CONTROLLERS],
-            devices: [[DeviceFinding::NONE; 256]; MOST_CONTROLLERS],
+            devices: Devices::NONE,
             guards: [None; MOST_GUARDS],
             guards_left_out: 0,
             are_guards_known: false,
@@ -305,21 +378,15 @@ impl Findings {
     }
 
     /// Everything plugged in, by controller and port.
-    pub(super) fn devices(&self) -> impl Iterator<Item = (u8, u8, &DeviceFinding)> {
-        self.controllers()
-            .zip(&self.devices)
-            .flat_map(|((controller, _), devices)| {
-                (0..=u8::MAX)
-                    .zip(devices)
-                    .map(move |(port, device)| (controller, port, device))
-            })
-            .filter(|(_, _, device)| device.is_listed)
+    pub(super) fn devices(&self) -> impl Iterator<Item = &DeviceFinding> {
+        let devices = self.devices.as_slice().iter();
+        devices.filter(|device| device.is_listed)
     }
 
     /// How many USB keyboards type.
     pub(super) fn ready_keyboards(&self) -> usize {
         self.devices()
-            .filter(|(_, _, device)| device.is_ready_keyboard())
+            .filter(|device| device.is_ready_keyboard())
             .count()
     }
 
@@ -332,7 +399,7 @@ impl Findings {
     /// there is no keyboard, so it comes first.
     pub(super) fn message(&self) -> Option<Message> {
         let failed_devices = || {
-            self.devices().filter(|(_, _, device)| {
+            self.devices().filter(|device| {
                 let has_failed = matches!(device.result, DeviceResult::Failed { .. })
                     || device
                         .keyboard
@@ -341,7 +408,7 @@ impl Findings {
             })
         };
         let mut controllers = self.controllers();
-        if failed_devices().any(|(_, _, device)| device.kinds.has_keyboard()) {
+        if failed_devices().any(|device| device.kinds.has_keyboard()) {
             Some(Message::KeyboardFailed)
         } else if failed_devices().next().is_some() {
             Some(Message::DeviceFailed)
@@ -358,7 +425,7 @@ impl Findings {
 
     /// The test copy has finished. What is plugged in and was not reached is listed as well.
     pub(super) fn finish(&mut self) {
-        for device in self.devices.as_flattened_mut() {
+        for device in self.devices.as_mut_slice() {
             device.is_listed |= device.is_there;
         }
         self.is_finished = true;
@@ -418,9 +485,13 @@ impl Findings {
 
     /// Nothing more comes from any keyboard of a controller, unless it is made ready again.
     pub(super) fn keyboards_stop(&mut self, controller: u8, reason: Reason) {
-        for port in 0..=u8::MAX {
-            if self.device_mut(controller, port).is_ready_keyboard() {
-                self.reading_failed(controller, port, reason);
+        for device in self.devices.as_mut_slice() {
+            if device.port.controller == controller
+                && let Some(keyboard) = &mut device.keyboard
+                && keyboard.failure.is_none()
+            {
+                keyboard.failure = Some(reason);
+                self.has_changed = true;
             }
         }
     }
@@ -428,48 +499,78 @@ impl Findings {
     /// Something about a device has changed.
     pub(super) fn change_device(
         &mut self,
-        controller: u8,
-        port: u8,
+        port: PortNumber,
         change: impl FnOnce(&mut DeviceFinding),
     ) {
-        if !self.is_finished {
-            change(self.device_mut(controller, port));
+        if !self.is_finished
+            && let Some(device) = self.devices.get_mut(port)
+        {
+            change(device);
             self.has_changed = true;
         }
     }
 
     /// Something was plugged into a port. Whatever was there before is forgotten.
-    pub(super) fn device_came(&mut self, controller: u8, port: u8) {
-        self.change_controller(controller, |finding| finding.used_after.add(port));
-        self.change_device(controller, port, |device| {
-            *device = DeviceFinding {
-                is_there: true,
-                ..DeviceFinding::NONE
-            };
-        });
+    pub(super) fn device_came(&mut self, port: PortNumber) {
+        // Only the controller's own ports stand in its row.
+        if port.way.hub().is_none() {
+            self.change_controller(port.controller, |finding| {
+                finding.used_after.add(port.way.first());
+            });
+        }
+        if !self.is_finished {
+            self.devices.put(DeviceFinding::new(port));
+            self.has_changed = true;
+        }
     }
 
-    /// It was pulled out. Only what it failed at, or typed, stays on the photo.
-    pub(super) fn device_left(&mut self, controller: u8, port: u8) {
-        self.change_device(controller, port, |device| {
-            device.is_there = false;
-            device.is_listed = matches!(
-                device.result,
-                DeviceResult::Ready | DeviceResult::Failed { .. }
-            );
-        });
-        self.reading_failed(controller, port, Reason::PulledOut);
+    /// It was pulled out. Only what failed, or typed, stays on the photo.
+    pub(super) fn device_left(&mut self, port: PortNumber) {
+        self.those_left(|its| its == port);
+    }
+
+    /// Everything behind a hub is gone.
+    pub(super) fn everything_behind_left(&mut self, hub: PortNumber) {
+        self.those_left(|its| its.controller == hub.controller && its.way.is_behind(hub.way));
+    }
+
+    /// The devices in some of the ports are gone.
+    fn those_left(&mut self, is_one: impl Fn(PortNumber) -> bool) {
+        let devices = self.devices.as_mut_slice().iter_mut();
+        for device in devices.filter(|device| is_one(device.port)) {
+            // Those behind it may have been pulled out before, and say that already.
+            if !self.is_finished && device.is_there {
+                device.is_there = false;
+                device.is_listed = matches!(
+                    device.result,
+                    DeviceResult::Ready | DeviceResult::Failed { .. }
+                );
+            }
+            if let Some(keyboard) = &mut device.keyboard {
+                keyboard.failure = Some(Reason::PulledOut);
+            }
+            self.has_changed = true;
+        }
+    }
+
+    /// One try of a device has failed. `state` is that of its port right after.
+    pub(super) fn device_failed(
+        &mut self,
+        port: PortNumber,
+        failure: Failure,
+        state: PortState,
+        now: Moment,
+    ) {
+        let result = DeviceResult::Failed {
+            failure,
+            port: state,
+        };
+        self.device_result(port, result, now);
     }
 
     /// minos has finished with a device, or one try of it has failed.
-    pub(super) fn device_result(
-        &mut self,
-        controller: u8,
-        port: u8,
-        result: DeviceResult,
-        now: Moment,
-    ) {
-        self.change_device(controller, port, |device| {
+    pub(super) fn device_result(&mut self, port: PortNumber, result: DeviceResult, now: Moment) {
+        self.change_device(port, |device| {
             device.is_listed = true;
             device.result = result;
             device.is_late = now >= PROMPT_LIMIT;
@@ -481,19 +582,19 @@ impl Findings {
             DeviceResult::Failed { failure, .. } => Some(failure.reason),
             _ => return,
         };
-        self.change_keyboard(controller, port, |keyboard| keyboard.failure = failure);
+        self.change_keyboard(port, |keyboard| keyboard.failure = failure);
     }
 
     /// A report came from a keyboard.
-    pub(super) fn report(&mut self, controller: u8, port: u8, bytes: &[u8]) {
-        self.change_keyboard(controller, port, |keyboard| {
+    pub(super) fn report(&mut self, port: PortNumber, bytes: &[u8]) {
+        self.change_keyboard(port, |keyboard| {
             keyboard.add(bytes, gains_a_key(keyboard.last, bytes));
         });
     }
 
     /// Nothing more comes from a keyboard.
-    pub(super) fn reading_failed(&mut self, controller: u8, port: u8, reason: Reason) {
-        self.change_keyboard(controller, port, |keyboard| {
+    pub(super) fn reading_failed(&mut self, port: PortNumber, reason: Reason) {
+        self.change_keyboard(port, |keyboard| {
             keyboard.failure = Some(reason);
         });
     }
@@ -518,36 +619,24 @@ impl Findings {
     }
 
     /// minos has understood a key of a USB keyboard, or that it means nothing.
-    pub(super) fn usb_codes(
-        &mut self,
-        controller: u8,
-        port: u8,
-        codes: KeyCodes,
-        key: Option<Key>,
-    ) {
+    pub(super) fn usb_codes(&mut self, port: PortNumber, codes: KeyCodes, key: Option<Key>) {
         if !is_release(codes) {
-            self.change_keyboard(controller, port, |keyboard| {
+            self.change_keyboard(port, |keyboard| {
                 keyboard.understood = Understood::from(codes, key);
             });
         }
     }
 
     /// Changes what is known about a USB keyboard, finished or not.
-    fn change_keyboard(
-        &mut self,
-        controller: u8,
-        port: u8,
-        change: impl FnOnce(&mut KeyboardFinding),
-    ) {
-        if let Some(keyboard) = &mut self.device_mut(controller, port).keyboard {
+    fn change_keyboard(&mut self, port: PortNumber, change: impl FnOnce(&mut KeyboardFinding)) {
+        if let Some(keyboard) = self
+            .devices
+            .get_mut(port)
+            .and_then(|device| device.keyboard.as_mut())
+        {
             change(keyboard);
             self.has_changed = true;
         }
-    }
-
-    /// The device in a port.
-    fn device_mut(&mut self, controller: u8, port: u8) -> &mut DeviceFinding {
-        &mut self.devices[usize::from(controller) - 1][usize::from(port)]
     }
 }
 

@@ -12,13 +12,13 @@
 
 use shared::handover::PAGE_SIZE;
 use shared::usb::entries::{
-    self, CONTROL_CHANNEL, DEVICE_ITSELF, Data, Entry, Event, KeyChannel, TURN, code,
-    control_channel_context, device_context, device_context_with,
+    self, CONTROL_CHANNEL, DEVICE_ITSELF, Data, Entry, Event, HubsBetween, KeyChannel, TURN, code,
+    control_channel_context, device_context, device_context_with, hub_context,
 };
 use shared::usb::register_values as values;
 use shared::usb::{
     Answer, ControllerState, LONGEST_ANSWER, MOST_PLACES, News, NotPossible, Order, PciPlace,
-    Place, PortSet, UsbDecisions,
+    Place, PortSet, UsbDecisions, request_to_forget,
 };
 
 use super::lists::{self, LIST_LENGTH, NEWS_LENGTH, NewsList, WorkList};
@@ -398,6 +398,15 @@ impl Controller {
                 };
                 return self.ask(&registers, place, request, data, false);
             }
+            Order::ForgetMessage {
+                hub,
+                device,
+                from_device,
+            } => {
+                let description = self.started()?.description(device)?;
+                let request = request_to_forget(description, from_device);
+                return self.ask(&registers, hub, request, Data::None, false);
+            }
             _ => return self.give_order(order, &registers, memory),
         }
         // What only touched registers is done by now.
@@ -507,13 +516,14 @@ impl Controller {
                 place,
                 device,
                 port,
+                hubs,
                 speed,
                 message_size,
             } => {
                 let memory = memory.ok_or(NotPossible::NoMemory)?;
                 let speed = entries::speed_number(speed, registers.port(port));
                 shared.add_device(memory, place, device)?;
-                shared.describe_new_device(place, speed, port, message_size)?;
+                shared.describe_new_device(place, speed, (port, hubs), message_size)?;
                 let entry = Entry::give_address(input, device);
                 (shared.orders.add(entry), Then::Tell)
             }
@@ -524,6 +534,19 @@ impl Controller {
                 shared.begin_input(entries::PARTS_TO_CORRECT);
                 shared.write_input(CONTROL_CHANNEL, &context);
                 (shared.orders.add(Entry::correct(input, number)), Then::Tell)
+            }
+            Order::SayItIsHub {
+                place,
+                port_count,
+                think_time,
+            } => {
+                let current = shared.description(place)?;
+                let number = shared.device(place)?.number;
+                shared.begin_input(entries::PARTS_OF_HUB);
+                let context = hub_context(current, port_count, think_time);
+                shared.write_input(DEVICE_ITSELF, &context);
+                let entry = Entry::open_channel(input, number);
+                (shared.orders.add(entry), Then::Tell)
             }
             Order::ClearRefusal { place } => {
                 let device = shared.device_mut(place)?;
@@ -905,6 +928,12 @@ impl Shared {
             .ok_or(NotPossible::Senseless)
     }
 
+    /// What the controller itself has written down about a device, without its channels.
+    fn description(&self, place: Place) -> Result<[u32; 4], NotPossible> {
+        let device = self.device(place)?;
+        Ok(lists::read_numbers(device.page(device_page::DESCRIPTION)))
+    }
+
     /// Gets a place ready for a new device. The first time its pages are taken; from then on the
     /// same ones are emptied and used again. Refused as long as the controller has not confirmed
     /// that it let go of the device before, whatever `shared::usb` thinks: it could still write
@@ -980,12 +1009,12 @@ impl Shared {
         &self,
         place: Place,
         speed_number: u8,
-        port: u8,
+        (port, hubs): (u8, HubsBetween),
         message_size: u16,
     ) -> Result<(), NotPossible> {
         let list = self.device(place)?.control.start();
         self.begin_input(entries::PARTS_OF_NEW_DEVICE);
-        let device = device_context(speed_number, port, CONTROL_CHANNEL);
+        let device = device_context(speed_number, port, hubs, CONTROL_CHANNEL);
         self.write_input(DEVICE_ITSELF, &device);
         self.write_input(
             CONTROL_CHANNEL,
@@ -1018,7 +1047,7 @@ impl Shared {
             oldest: 0,
             waiting: 0,
         });
-        let current = lists::read_numbers(device.page(device_page::DESCRIPTION));
+        let current = self.description(place)?;
         self.begin_input(entries::parts_to_open(number));
         self.write_input(DEVICE_ITSELF, &device_context_with(current, number));
         self.write_input(number, &channel.context(list.start(), room));

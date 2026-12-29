@@ -78,6 +78,16 @@ impl PortState {
         self.0 & Self::RESET_NEWS != 0
     }
 
+    /// Whether anything has changed since the news were last cleared.
+    pub(super) fn has_any_news(self) -> bool {
+        self.0 & Self::ALL_NEWS != 0
+    }
+
+    /// The same state, but the port is off.
+    pub(super) fn switched_off(self) -> PortState {
+        PortState(self.0 & !Self::IS_ON)
+    }
+
     /// The controller's own number for how fast the device talks ("port speed").
     pub fn speed_number(self) -> u8 {
         (self.0 >> 10 & 0b1111) as u8
@@ -570,13 +580,62 @@ fn channel_context(numbers: ChannelNumbers) -> [u32; 5] {
     ]
 }
 
-/// The description of a device straight on the PC ("slot context", 6.2.2): its speed, its port, and
-/// the number of its last channel ("context entries").
-pub fn device_context(speed_number: u8, port: u8, last_channel: u8) -> [u32; 4] {
+/// To say that a device is a hub it is the device itself alone (4.6.6).
+pub const PARTS_OF_HUB: u32 = 1 << DEVICE_ITSELF;
+
+/// The hubs between the controller and a device, as the controller wants to know them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HubsBetween {
+    /// The port on each of them, 4 bits for each, the hub nearest to the controller lowest ("route
+    /// string"). 0 if there is none.
+    pub route: u32,
+    /// The hub that translates for the device, if one has to.
+    pub translator: Option<Translator>,
+}
+
+/// A hub that translates. The wire to a hub of 480 Mb/s only ever carries that speed. So for a
+/// slower device behind it the hub itself takes each message, and passes it on at the slower speed
+/// ("transaction translator", TT; USB 2.0, 11.14). The controller must know which hub does that, and
+/// where on it the slow part begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Translator {
+    /// The number the controller gave the hub ("TT Hub Slot ID").
+    pub device: u8,
+    /// The port on that hub that the device hangs on, straight or behind slower hubs ("TT Port
+    /// Number").
+    pub port: u8,
+}
+
+/// The description of a new device ("slot context", 6.2.2): its speed, the way to it, and the number
+/// of its last channel ("context entries").
+///
+/// The bit for a hub with one translator for each port ("Multi-TT") stays 0, also for a device behind
+/// one: such a hub has one for all until it is told otherwise (USB 2.0, 11.23.1), and minos never
+/// does that.
+pub fn device_context(speed_number: u8, port: u8, hubs: HubsBetween, last_channel: u8) -> [u32; 4] {
+    let translator = hubs.translator.map_or(0, |translator| {
+        u32::from(translator.device) | u32::from(translator.port) << 8
+    });
     [
-        u32::from(speed_number) << 20 | u32::from(last_channel) << 27,
+        hubs.route | u32::from(speed_number) << 20 | u32::from(last_channel) << 27,
         u32::from(port) << 16,
+        translator,
         0,
+    ]
+}
+
+/// The description of a device that turned out to be a hub (6.2.2): what the controller itself holds,
+/// and with it that it is one, how many ports it has, and how long it needs between two messages it
+/// translates.
+pub fn hub_context(current: [u32; 4], port_count: u8, think_time: u8) -> [u32; 4] {
+    const IS_HUB: u32 = 1 << 26;
+    const PORT_COUNT_PLACE: u32 = 24;
+    const THINK_TIME_PLACE: u32 = 16;
+    let [first, second, third, _] = current;
+    [
+        first | IS_HUB,
+        second & !(0xff << PORT_COUNT_PLACE) | u32::from(port_count) << PORT_COUNT_PLACE,
+        third & !(0b11 << THINK_TIME_PLACE) | u32::from(think_time & 0b11) << THINK_TIME_PLACE,
         0,
     ]
 }

@@ -7,13 +7,17 @@
 
 #![allow(dead_code, reason = "each test file uses its own part of this")]
 
+pub mod hub;
+
 use shared::key_decoding::{Key, KeyDecoder};
-use shared::usb::entries::PortState;
+use shared::usb::entries::{HubsBetween, PortState, Translator};
 use shared::usb::{
     Answer, ControllerFacts, ControllerState, GuardFacts, KeySource, Moment, News, NotPossible,
     Order, PciPlace, Place, PortSet, Ps2News, Speed, UsbDecisions,
 };
 use shared_library_tests::{Reading, TestScreen};
+
+use self::hub::Hub;
 
 /// The first bits of a port's register ("PORTSC", xHCI 5.4.8).
 const HAS_DEVICE: u32 = 1 << 0;
@@ -73,6 +77,19 @@ pub struct Device {
     must_be_left_alone: bool,
     /// Whether its key channel has stopped, and whether the device was told to begin anew.
     keys_stopped: Option<bool>,
+    /// What its lights were set to, one byte each time.
+    pub lights: Vec<u8>,
+    /// Its ports, if it is a hub.
+    pub hub: Option<Hub>,
+    /// How many ports the controller was told it has.
+    declared_ports: Option<u8>,
+    /// The address it listens to on the wire. Until its port is reset or switched off it goes on
+    /// doing so, whatever the controller has forgotten.
+    wire_address: Option<u8>,
+    /// The number of the hub that translates for it.
+    translator: Option<u8>,
+    /// Whether it was pulled out of a hub, and the controller does not know that yet.
+    is_gone: bool,
 }
 
 /// The kind numbers of a keyboard, a mouse, a stick, and a tablet.
@@ -80,6 +97,8 @@ pub const KEYBOARD: [u8; 3] = [3, 1, 1];
 pub const MOUSE: [u8; 3] = [3, 1, 2];
 pub const STICK: [u8; 3] = [8, 6, 80];
 pub const TABLET: [u8; 3] = [3, 0, 0];
+/// That of a hub's only part (USB 2.0, 11.23.1).
+pub const HUB: [u8; 3] = [9, 0, 0];
 
 /// A description of parts, each with one channel for keys, as USB 2.0, 9.6 lays it down.
 pub fn parts(kinds: &[[u8; 3]], size: u16, interval: u8) -> Vec<u8> {
@@ -126,7 +145,27 @@ impl Device {
             is_halted: false,
             must_be_left_alone: false,
             keys_stopped: None,
+            lights: Vec::new(),
+            hub: None,
+            declared_ports: None,
+            wire_address: None,
+            translator: None,
+            is_gone: false,
         }
+    }
+
+    /// A hub, with these devices in its ports.
+    pub fn hub(speed: Speed, devices: Vec<Option<Device>>) -> Device {
+        Device {
+            parts: parts(&[HUB], 1, 12),
+            hub: Some(Hub::new(devices)),
+            ..Device::new(speed, (0x05e3, 0x0610), 64, &[HUB])
+        }
+    }
+
+    /// An old keyboard: 1.5 Mb/s.
+    pub fn slow_keyboard() -> Device {
+        Device::new(Speed::Low, (0x413c, 0x2003), 8, &[KEYBOARD])
     }
 
     /// The typing keyboard inside the Legion: 12 Mb/s, messages of 64 bytes.
@@ -158,6 +197,12 @@ impl Device {
     /// The same device, freshly plugged in.
     fn unplugged(&self) -> Device {
         Device {
+            lights: Vec::new(),
+            hub: self.hub.as_ref().map(Hub::unplugged),
+            declared_ports: None,
+            wire_address: None,
+            translator: None,
+            is_gone: false,
             place: None,
             number: 0,
             on_since: None,
@@ -170,6 +215,57 @@ impl Device {
             must_be_left_alone: false,
             keys_stopped: None,
             ..self.clone()
+        }
+    }
+
+    /// The device itself and all behind it, each with the ports that lead there from this one.
+    fn all(&self) -> Vec<(Vec<u8>, &Device)> {
+        let mut all = vec![(Vec::new(), self)];
+        for (port, one) in (1..=u8::MAX).zip(self.hub.iter().flat_map(|hub| &hub.ports)) {
+            for (path, device) in one.device.iter().flat_map(Device::all) {
+                all.push(([&[port], path.as_slice()].concat(), device));
+            }
+        }
+        all
+    }
+
+    /// The first of these for which something is true.
+    fn find(&mut self, is_it: &dyn Fn(&Device) -> bool) -> Option<&mut Device> {
+        if is_it(self) {
+            return Some(self);
+        }
+        let ports = self.hub.iter_mut().flat_map(|hub| &mut hub.ports);
+        ports
+            .filter_map(|port| port.device.as_mut())
+            .find_map(|device| device.find(is_it))
+    }
+
+    /// The device behind these ports.
+    fn behind(&mut self, path: &[u8]) -> &mut Device {
+        let Some((port, rest)) = path.split_first() else {
+            return self;
+        };
+        let hub = self.hub.as_mut().expect("it is a hub");
+        let port = &mut hub.ports[usize::from(*port) - 1];
+        let device = port.device.as_mut().expect("a device is plugged in");
+        device.behind(rest)
+    }
+
+    /// Lets the time do its work in this hub and all behind it, and collects their reports.
+    fn pass_time(&mut self, now: Moment, sent: &mut Vec<Sent>) {
+        let Some(hub) = &mut self.hub else {
+            return;
+        };
+        for device in hub.ports.iter_mut().filter_map(|port| port.device.as_mut()) {
+            device.pass_time(now, sent);
+        }
+        // What happens at its ports happens also while nobody listens.
+        let listener = self
+            .place
+            .filter(|_| self.reads && self.keys_stopped.is_none());
+        let report = hub.pass_time(now, listener.is_some());
+        if let (Some(place), Some(report)) = (listener, report) {
+            sent.push(Sent::Report(place, report));
         }
     }
 
@@ -193,7 +289,14 @@ impl Device {
     }
 
     /// Its answer to a question.
-    fn answer(&self, request: [u8; 8]) -> Result<Vec<u8>, u8> {
+    fn answer(&mut self, request: [u8; 8]) -> Result<Vec<u8>, u8> {
+        if request[0] & 0x20 != 0
+            && let Some(hub) = &mut self.hub
+        {
+            let was_set_up = self.told.iter().any(|told| told[..2] == [0, 9]);
+            assert!(was_set_up, "{request:?} before its setup is chosen (9.1.1)");
+            return hub.answer(request);
+        }
         let length = usize::from(u16::from_le_bytes([request[6], request[7]]));
         let whole = match request {
             [0x80, 6, 0, 1, 0, 0, ..] => &self.description,
@@ -319,6 +422,11 @@ pub struct Controller {
     /// The places whose memory it may still write to, each with the number of the device it is for:
     /// from the first order about a device there until it has confirmed that it let go (4.6.4).
     places_held: Vec<(Place, u8)>,
+    /// Devices that were pulled out of a hub, as long as the controller has their numbers.
+    gone: Vec<Device>,
+    /// The messages that broke in a hub's translator and must be forgotten there: the number of the
+    /// hub, that of the device, and whether the message came from it.
+    to_forget: Vec<(u8, u8, bool)>,
 }
 
 /// An answer that can be kept.
@@ -361,6 +469,8 @@ impl Controller {
             sent: Vec::new(),
             numbers_held: Vec::new(),
             places_held: Vec::new(),
+            gone: Vec::new(),
+            to_forget: Vec::new(),
         }
     }
 
@@ -387,13 +497,51 @@ impl Controller {
             .expect("a device is plugged in")
     }
 
+    /// The device behind these ports, the first being the controller's own.
+    pub fn device_behind(&mut self, path: &[u8]) -> &mut Device {
+        let device = self.port(path[0]).device.as_mut();
+        device.expect("a device is plugged in").behind(&path[1..])
+    }
+
+    /// The hub behind these ports.
+    pub fn hub_behind(&mut self, path: &[u8]) -> &mut Hub {
+        self.device_behind(path).hub.as_mut().expect("it is a hub")
+    }
+
     /// The device in a place.
     fn device_at(&mut self, place: Place) -> &mut Device {
-        self.ports
+        let own = self
+            .ports
             .iter_mut()
-            .filter_map(|port| port.device.as_mut())
-            .find(|device| device.place == Some(place))
+            .filter_map(|port| port.device.as_mut());
+        own.chain(&mut self.gone)
+            .find_map(|device| device.find(&|device| device.place == Some(place)))
             .expect("the order names a device that is there")
+    }
+
+    /// The hubs between a port of the controller and the device behind these ports, as the
+    /// controller must be told of them (xHCI, 6.2.2): 4 bits for each, and for a slower device the
+    /// nearest hub that talks at 480 Mb/s, with its port on the way there.
+    fn hubs_between(&mut self, path: &[u8]) -> HubsBetween {
+        let speed = self.device_behind(path).speed;
+        let ports = path[1..].iter().rev();
+        let route = ports.fold(0, |route, port| route << 4 | u32::from(*port).min(15));
+        let mut translator = None;
+        for length in 1..path.len() {
+            let hub = self.device_behind(&path[..length]);
+            assert!(
+                hub.declared_ports
+                    .is_some_and(|count| count >= path[length]),
+                "the controller does not know of the hub in front of the device (4.3.3)"
+            );
+            if hub.speed == Speed::High && matches!(speed, Speed::Low | Speed::Full) {
+                translator = Some(Translator {
+                    device: hub.number,
+                    port: path[length],
+                });
+            }
+        }
+        HubsBetween { route, translator }
     }
 
     /// Whether so much time has gone by since its state changed.
@@ -519,6 +667,8 @@ impl Controller {
                 self.under_way = None;
                 self.numbers_held.clear();
                 self.places_held.clear();
+                self.gone.clear();
+                self.to_forget.clear();
                 for port in &mut self.ports {
                     port.device = port.device.as_ref().map(Device::unplugged);
                     port.state = HAS_POWER;
@@ -587,7 +737,9 @@ impl Controller {
                     .take()
                     .expect("there is an order to take back");
                 match hung {
-                    Order::Ask { place, .. } | Order::Tell { place, .. } => {
+                    Order::Ask { place, .. }
+                    | Order::Tell { place, .. }
+                    | Order::ForgetMessage { hub: place, .. } => {
                         self.device_at(place).must_be_left_alone = true;
                         Answer::Done
                     }
@@ -617,9 +769,13 @@ impl Controller {
                     Order::Ask { place, .. } if self.device_at(place).answers_nothing => None,
                     _ => after,
                 };
-                if let Order::Ask { place, .. } | Order::Tell { place, .. } = order {
+                if let Order::Ask { place, .. }
+                | Order::Tell { place, .. }
+                | Order::ForgetMessage { hub: place, .. } = order
+                {
                     self.device_at(place).is_halted = matches!(reply, Reply::Code(_));
                 }
+                self.note_broken_message(&order, &reply);
                 if let (Order::GiveAddress { place, .. }, Reply::Done) = (order, &reply) {
                     self.device_at(place).address_since = after.map(|time| now + time);
                 }
@@ -636,6 +792,30 @@ impl Controller {
         minos.take_answer(number, answer, now);
     }
 
+    /// A message to a device broke. If a hub was translating it, that hub still has it (USB 2.0,
+    /// 11.17.5). A refusal, number 6, is an ordinary answer.
+    fn note_broken_message(&mut self, order: &Order, reply: &Reply) {
+        let (Order::Ask { place, .. }
+        | Order::Tell { place, .. }
+        | Order::GiveAddress { place, .. }) = *order
+        else {
+            return;
+        };
+        if !matches!(reply, Reply::Code(code) if *code != 6) {
+            return;
+        }
+        let held = self.places_held.iter().find(|(held, _)| *held == place);
+        let number = held.expect("the place is in use").1;
+        let hub = match order {
+            Order::GiveAddress { hubs, .. } => hubs.translator.map(|translator| translator.device),
+            _ => self.device_at(place).translator,
+        };
+        if let Some(hub) = hub {
+            self.to_forget
+                .extend([(hub, number, false), (hub, number, true)]);
+        }
+    }
+
     /// Carries out an order that takes time. What it asks for is checked against what a real
     /// controller and a real device stand.
     fn carry_out_slow(&mut self, order: Order, now: Moment) -> Reply {
@@ -643,10 +823,16 @@ impl Controller {
             self.runs(now),
             "{order:?} while the controller does not run"
         );
-        if let Order::Ask { place, .. } | Order::Tell { place, .. } = order {
+        if let Order::Ask { place, .. }
+        | Order::Tell { place, .. }
+        | Order::ForgetMessage { hub: place, .. } = order
+        {
             let device = self.device_at(place);
             assert!(!device.is_halted, "{order:?} before the refusal is cleared");
             assert!(!device.must_be_left_alone, "{order:?} to a silent device");
+            if device.is_gone {
+                return Reply::Code(4);
+            }
         }
         match order {
             Order::AskForDeviceNumber { port } => {
@@ -662,6 +848,7 @@ impl Controller {
                 place,
                 device: number,
                 port,
+                hubs,
                 speed,
                 message_size,
             } => {
@@ -670,11 +857,34 @@ impl Controller {
                     "{place:?} is used again, though the controller may still write there"
                 );
                 self.places_held.push((place, number));
-                let port = self.port(port);
-                let is_on = port.state & IS_ON != 0;
-                let Some(device) = &mut port.device else {
+                let is_on = self.port(port).state & IS_ON != 0;
+                let Some(device) = &self.port(port).device else {
                     return Reply::Code(4);
                 };
+                // Every device behind the same port hears what is said to a new one. Only one may
+                // take it for itself (USB 2.0, 9.1.1.4).
+                let mut listening = Vec::new();
+                for (path, device) in device.all() {
+                    let has_address = if path.is_empty() {
+                        device.place.is_some()
+                    } else {
+                        device.wire_address.is_some()
+                    };
+                    if device.on_since.is_some() && !has_address {
+                        listening.push([&[port], path.as_slice()].concat());
+                    }
+                    assert!(
+                        path.is_empty() || device.wire_address != Some(number),
+                        "two devices listen to address {number}"
+                    );
+                }
+                let path = match listening.as_slice() {
+                    [] => return Reply::Code(4),
+                    [path] => path.clone(),
+                    more => panic!("they all listen to address 0: {more:?}"),
+                };
+                assert_eq!(hubs, self.hubs_between(&path));
+                let device = self.device_behind(&path);
                 // It needs 10 ms after its port's reset (USB 2.0, 7.1.7.5). minos's clock leaves
                 // out parts of a ms, so the port may have come on almost 1 ms after `since`.
                 if !is_on || device.on_since.is_none_or(|since| now <= since + 10) {
@@ -690,6 +900,8 @@ impl Controller {
                 assert_eq!(message_size, first_size);
                 device.place = Some(place);
                 device.number = number;
+                device.wire_address = Some(number);
+                device.translator = hubs.translator.map(|translator| translator.device);
                 device.told_size = message_size;
                 Reply::Done
             }
@@ -723,6 +935,39 @@ impl Controller {
                     device.keys_stopped = device.keys_stopped.map(|_| true);
                 }
                 device.told.push(request);
+                if request[..2] == [0x21, 9] {
+                    device.lights.extend(byte);
+                }
+                if request[0] & 0x20 != 0
+                    && let Some(hub) = &mut device.hub
+                {
+                    return match hub.obey(request, now) {
+                        Ok(()) => Reply::Done,
+                        Err(code) => Reply::Code(code),
+                    };
+                }
+                Reply::Done
+            }
+            Order::SayItIsHub {
+                place, port_count, ..
+            } => {
+                let device = self.device_at(place);
+                assert!(device.open_channel.is_some(), "it must be set up first");
+                device.declared_ports = Some(port_count);
+                Reply::Done
+            }
+            Order::ForgetMessage {
+                hub,
+                device,
+                from_device,
+            } => {
+                let held = self.places_held.iter().find(|(held, _)| *held == device);
+                let number = held.expect("the number was given back too soon").1;
+                let hub = self.device_at(hub).number;
+                let which = (hub, number, from_device);
+                let index = self.to_forget.iter().position(|one| *one == which);
+                self.to_forget
+                    .remove(index.expect("the hub has no such message"));
                 Reply::Done
             }
             Order::ClearRefusal { place } => {
@@ -740,6 +985,11 @@ impl Controller {
             Order::ClearKeyChannel { place } => {
                 let device = self.device_at(place);
                 assert!(device.keys_stopped.is_some(), "nothing was wrong");
+                if device.is_gone {
+                    device.keys_stopped = Some(false);
+                    self.sent.push(Sent::Stopped(place, 4));
+                    return Reply::Done;
+                }
                 assert!(
                     device.keys_stopped == Some(true) || device.must_be_left_alone,
                     "both sides must begin to count anew (4.6.8)"
@@ -752,18 +1002,37 @@ impl Controller {
                     self.numbers_held.contains(&number),
                     "a number is given back that no device has"
                 );
-                for device in self
+                self.gone.retain(|device| device.number != number);
+                let mut own = self
                     .ports
                     .iter_mut()
-                    .filter_map(|port| port.device.as_mut())
+                    .filter_map(|port| port.device.as_mut());
+                if let Some(device) =
+                    own.find_map(|device| device.find(&|device| device.number == number))
                 {
-                    if device.number == number {
-                        *device = Device {
-                            on_since: device.on_since,
-                            ..device.unplugged()
-                        };
+                    *device = Device {
+                        on_since: device.on_since,
+                        hub: device.hub.clone(),
+                        wire_address: device.wire_address,
+                        ..device.unplugged()
+                    };
+                }
+                let hubs: Vec<u8> = self
+                    .to_forget
+                    .iter()
+                    .filter_map(|(hub, device, _)| (*device == number).then_some(*hub))
+                    .collect();
+                for port in &mut self.ports {
+                    for hub in &hubs {
+                        let is_it = |device: &Device| device.number == *hub;
+                        let hub = port.device.as_mut().and_then(|device| device.find(&is_it));
+                        assert!(
+                            hub.is_none_or(|hub| hub.is_halted || hub.must_be_left_alone),
+                            "a hub still holds a message of the device"
+                        );
                     }
                 }
+                self.to_forget.retain(|(_, device, _)| *device != number);
                 Reply::Done
             }
             _ => unreachable!("{order:?} is answered at once"),
@@ -811,6 +1080,9 @@ impl Controller {
                 let state = PortState(one.state);
                 minos.take_news(number, News::Port { port, state }, now);
             }
+            if let Some(device) = &mut one.device {
+                device.pass_time(now, &mut self.sent);
+            }
         }
         if let Some((_, Some(ends), _)) = self.under_way
             && now >= ends
@@ -847,7 +1119,12 @@ impl Controller {
 
     /// The keyboard in a port sends a report.
     pub fn send(&mut self, port: u8, report: &[u8]) {
-        let device = self.device(port);
+        self.send_behind(&[port], report);
+    }
+
+    /// The keyboard behind these ports sends a report.
+    pub fn send_behind(&mut self, path: &[u8], report: &[u8]) {
+        let device = self.device_behind(path);
         assert!(device.reads && device.keys_stopped.is_none());
         let place = device.place.expect("it has a place");
         self.sent.push(Sent::Report(place, report.to_vec()));
@@ -865,6 +1142,32 @@ impl Controller {
         self.breaks = true;
     }
 
+    /// Pulls out what is in a hub's port. The controller only notices that nobody answers.
+    pub fn pull_out_of_hub(&mut self, path: &[u8]) -> Device {
+        let (port, hub) = path.split_last().expect("a port is named");
+        let device = self.hub_behind(hub).pull_out(*port);
+        for (_, one) in device.all() {
+            if let Some(place) = one.place {
+                self.gone.push(Device {
+                    is_gone: true,
+                    hub: None,
+                    keys_stopped: one.reads.then_some(false),
+                    ..one.clone()
+                });
+                if one.reads {
+                    self.sent.push(Sent::Stopped(place, 4));
+                }
+            }
+        }
+        device
+    }
+
+    /// Plugs something into a hub's port.
+    pub fn plug_into_hub(&mut self, path: &[u8], device: &Device, now: Moment) {
+        let (port, hub) = path.split_last().expect("a port is named");
+        self.hub_behind(hub).plug_in(*port, device, now);
+    }
+
     /// Pulls out what is in a port.
     pub fn pull_out(&mut self, port: u8) -> Device {
         let port = self.port(port);
@@ -879,6 +1182,11 @@ impl Controller {
         let port = self.port(port);
         port.device = Some(device.unplugged());
         port.shows_up = Some(now);
+    }
+
+    /// The numbers of the devices the controller knows.
+    pub fn numbers_held(&self) -> &[u8] {
+        &self.numbers_held
     }
 
     /// The orders of one kind, with when each was given.
@@ -1040,6 +1348,7 @@ impl Pc {
                 key = self.decoder.decode(code);
             }
             self.minos.key_understood(from, codes, key);
+            self.minos.show_caps_lock(self.decoder.is_caps_lock_on());
             if let Some(key) = key {
                 self.typed.push(character(key));
                 self.typed_at.push(now);
@@ -1055,6 +1364,7 @@ impl Pc {
             key = self.decoder.decode(code);
         }
         self.minos.key_understood(KeySource::Ps2, codes, key);
+        self.minos.show_caps_lock(self.decoder.is_caps_lock_on());
         self.draw();
     }
 

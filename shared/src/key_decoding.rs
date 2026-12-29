@@ -84,6 +84,11 @@ impl KeyDecoder {
         key.filter(|_| !is_combination)
     }
 
+    /// Whether Caps Lock is on.
+    pub fn is_caps_lock_on(&self) -> bool {
+        self.caps_lock_on
+    }
+
     /// Understands the next code, whether Ctrl or Alt is held or not.
     fn understand(&mut self, code: u8) -> Option<Key> {
         match core::mem::take(&mut self.announced) {

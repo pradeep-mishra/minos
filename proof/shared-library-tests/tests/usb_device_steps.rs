@@ -7,6 +7,7 @@ mod played_usb;
 use played_usb::{
     Controller, Device, KEYBOARD, MOUSE, Pc, Port, Ps2, STICK, TABLET, Wrong, is_request, report,
 };
+use shared::usb::entries::HubsBetween;
 use shared::usb::{Message, Order, Speed};
 
 /// A PC with one device, plugged into port 1, and a silent PS/2 part.
@@ -75,6 +76,7 @@ fn a_keyboard_is_asked_what_the_standards_lay_down_in_their_order() {
             place,
             device: 1,
             port: 1,
+            hubs: HubsBetween::default(),
             speed: Speed::Full,
             message_size: 8,
         },
