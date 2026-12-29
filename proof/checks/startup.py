@@ -77,7 +77,7 @@ def startup_time(run, evidence):
 @check(
     "usb-startup-time",
     "S7",
-    "three starts with two USB keyboards, a mouse and a tablet, each under 5 s",
+    "three starts with a hub, three USB keyboards, a mouse and a tablet, each under 5 s",
     stage=Stage.STARTUP,
     reached_by=REACHED_BY,
 )
