@@ -5,6 +5,7 @@ import os
 import re
 import struct
 
+from kit import gif
 from kit.checks import PROGRAMS, Failure, Stage, check, expect_equal
 from kit.emulator import START_LIMIT
 from kit.image import find_file
@@ -406,12 +407,18 @@ def messages_drawn_on_the_mac(run, evidence):
             raise Failure(f"The message {name}:\n{differences(expected, rows)}")
 
 
+FONT_LICENCES = ("shared/src/letters/spleen-LICENSE", "proof/font/spleen-LICENSE")
+"""The font's licence, beside each copy of its letters."""
+FONT_LICENCE_SUM = "f33fe8679d5b2abecc4f1313ce6c6bfa58262964de5f7bca146596a7318047af"
+"""The SHA-256 sum of that licence, whole and unchanged."""
+
+
 @check(
     "readme",
     "S1",
-    "the README's tools, stick guide, command list and font notice",
+    "the README's tools, stick guide, command list and font, and the font's licence files",
     stage=Stage.ON_THE_MAC,
-    reached_by=("README.md",),
+    reached_by=("README.md", *FONT_LICENCES),
 )
 def readme(run, evidence):
     """Looks for what S1 asks the README to say. Whether it reads well is for the reviewer."""
@@ -456,6 +463,80 @@ def readme(run, evidence):
 
     table = re.findall(r"^\| `(\w+)` \| (.+) \|$", section("Commands"), re.MULTILINE)
     expect_equal("The README's commands", [entry for group in HELP for entry in group], table)
-    notice = (run.project / "proof" / "font" / "spleen-LICENSE").read_text()
-    if notice not in text:
-        raise Failure("The README does not hold the whole licence of the font.")
+    font = " ".join(section("The font").split())
+    for phrase in ["Spleen", "Frederic Cambus", "https://github.com/fcambus/spleen"]:
+        if phrase not in font:
+            raise Failure(f'About the font, the README lacks "{phrase}".')
+    for name in FONT_LICENCES:
+        file = run.project / name
+        if not file.is_file():
+            raise Failure(f"The font's licence is missing: {name}")
+        found = hashlib.sha256(file.read_bytes()).hexdigest()
+        expect_equal(f"The sum of the font's licence, {name}", FONT_LICENCE_SUM, found)
+
+
+LARGEST_MOVING_PICTURE = 2_000_000
+"""Bytes the README's moving picture may have, so that it is there as soon as the page is."""
+
+
+@check(
+    "readme-picture",
+    "S1",
+    "the README opens with a moving picture that plays by itself",
+    stage=Stage.ON_THE_MAC,
+    reached_by=("README.md", "pictures/", "proof/kit/gif.py"),
+)
+def readme_picture(run, evidence):
+    """Looks for the picture above the first heading, and through its file. What it shows is for the
+    reviewer to look at; `proof/record.py` makes it."""
+    top = (run.project / "README.md").read_text().partition("\n## ")[0]
+    link = re.search(r"<img\b[^>]*>", top)
+    if link is None:
+        raise Failure("There is no picture above the README's first heading.")
+    settings = dict(re.findall(r'(\w+)="([^"]*)"', link[0]))
+    if not settings.get("alt"):
+        raise Failure("The README's picture has no words for those who cannot see it.")
+    source = settings.get("src", "")
+    if ":" in source or source.startswith("/"):
+        raise Failure(f"The README's picture is not linked by a relative path: {source}")
+    file = run.project / source
+    if not file.is_file():
+        raise Failure(f"The README's picture is not in the project: {source}")
+    contents = file.read_bytes()
+    found = gif.look_through(contents)
+    evidence.note("size in bytes", len(contents))
+    evidence.note("pictures", len(found.seconds))
+    evidence.note("seconds", round(sum(found.seconds), 2))
+    if len(found.seconds) < 2 or not all(found.seconds):
+        raise Failure("The README's picture does not move.")
+    if not found.plays_again:
+        raise Failure("The README's picture does not begin again after its end.")
+    if len(contents) > LARGEST_MOVING_PICTURE:
+        raise Failure(f"The README's picture has {len(contents)} bytes, which is too many.")
+
+
+LICENCE_SUM = "fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5"
+"""The SHA-256 sum of the MIT licence's standard words, all after the line that names the owner,
+with single spaces between words."""
+
+
+@check(
+    "licence",
+    "S1",
+    "minos's own licence is there whole, and the README links to it",
+    stage=Stage.ON_THE_MAC,
+    reached_by=("README.md", "LICENSE"),
+)
+def licence(run, evidence):
+    """The MIT licence is one title, one line that names the owner, and the standard words."""
+    file = run.project / "LICENSE"
+    if not file.is_file():
+        raise Failure("The project has no file LICENSE.")
+    title, owner, words = file.read_text().split("\n\n", 2)
+    expect_equal("The licence's title", "MIT License", title)
+    if not re.fullmatch(r"Copyright \(c\) \d{4} \S.*", owner):
+        raise Failure(f"The licence does not name its year and owner: {owner}")
+    found = hashlib.sha256(" ".join(words.split()).encode()).hexdigest()
+    expect_equal("The sum of the licence's words", LICENCE_SUM, found)
+    if "](LICENSE)" not in (run.project / "README.md").read_text():
+        raise Failure("The README does not link to LICENSE.")

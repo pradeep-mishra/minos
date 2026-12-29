@@ -4,12 +4,20 @@ A small operating system that starts from a USB stick and gives you eleven comma
 its own bootloader and its own kernel, both written in Rust, and it is made to be read: the comments
 in the code explain how an operating system works.
 
-It runs on a 64-bit Intel or AMD PC that starts with UEFI, as nearly all PCs since 2012 do. On a Mac
-you try it in an emulator, a program that imitates such a PC.
+<img src="pictures/minos.gif" width="640" alt="minos on a dark red screen. After its opening words, someone types help, which lists the eleven commands, then echo Hello, World!, cpu, memory and devices. Each answer appears right below its command. At the end, reboot restarts the PC and minos is back at its opening screen.">
 
-minos has been started on one real PC so far, a Lenovo Legion Pro 5 laptop. It started, but the
-laptop's own keyboard, which is a USB one inside, did not type. minos has its own USB keyboard driver
-since then. That driver has run only in the emulator yet.
+*minos in QEMU, an emulator: a program that imitates a PC. Recorded as it ran, at its real speed.*
+
+- **Try it on a Mac.** [Install Rust and QEMU](#install-the-tools), then type `cargo run build` and
+  `cargo run start` in this folder. More under [Build it](#build-it) and [Start it](#start-it).
+- **Start a real PC with it.** [Put it on a USB stick](#put-it-on-a-usb-stick). That erases the
+  stick, so read the steps first.
+- **Read the code.** Begin with [`kernel/src/main.rs`](kernel/src/main.rs), the start of the kernel.
+  [How it is put together](#how-it-is-put-together) names the other parts.
+
+minos is made for 64-bit Intel and AMD PCs that start with UEFI, as nearly all PCs since 2012 do. One
+real PC has been tried so far, a Lenovo Legion Pro 5 laptop. There the laptop's own keyboard, a USB
+one inside, and all the commands work.
 
 ## Install the tools
 
@@ -29,8 +37,8 @@ You need these to build and start minos on a Mac:
    brew install qemu
    ```
 
-Only the checks at the end of this page need more: **Python 3** and **Git**, both from
-`xcode-select --install`, and Rust's own **Clippy** and **rustfmt**, from
+Only the checks and the recording near the end of this page need more: **Python 3** and **Git**, both
+from `xcode-select --install`, and, for the checks, Rust's own **Clippy** and **rustfmt**, from
 `rustup component add clippy rustfmt`.
 
 ## Build it
@@ -214,7 +222,7 @@ C together to end the emulator. Then start again to try the next one.
 
 ## Put it on a USB stick
 
-These steps have worked once, up to minos's prompt on a Legion Pro 5 laptop.
+These steps have worked on one laptop, a Lenovo Legion Pro 5.
 
 **This erases everything on the stick.** minos itself never writes to a disk, neither the stick nor
 the PC's own.
@@ -296,9 +304,10 @@ However you stop, take the stick out and turn Secure Boot back on. The laptop th
 | `kernel` | minos itself: the drivers, the prompt and the commands. |
 | `shared` | What both need, and everything that touches no hardware. |
 | `build-tool` | Runs on the Mac: builds the image and starts the emulator. |
-| `proof` | The checks. |
+| `proof` | The checks, and the program that records the moving picture above. |
+| `pictures` | That moving picture. |
 
-A good place to start reading is `kernel/src/main.rs`.
+A good place to start reading is [`kernel/src/main.rs`](kernel/src/main.rs).
 
 ## Check it
 
@@ -314,34 +323,19 @@ whose names end in `key-timing` or `startup-time`, five in all, wait for up to t
 `NOT MEASURED`, which does not count as passed. `clock-crosses-midnight` and `clock-keeps-time` do
 not wait, and can fail there.
 
+The moving picture at the top is made by a program too. After a change to minos, make it again:
+
+```
+python3 proof/record.py
+```
+
+This builds minos in a fresh folder, starts it in an emulator without a window, types the commands
+and writes `pictures/minos.gif`.
+
 ## The font
 
-minos draws its letters with the Spleen font, version 2.3.0, by Frederic Cambus:
-<https://github.com/fcambus/spleen>. Its licence:
+minos draws its letters with [Spleen](https://github.com/fcambus/spleen), a font by Frederic Cambus.
 
-```
-Copyright (c) 2018-2026, Frederic Cambus
-All rights reserved.
+## Licence
 
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-  * Redistributions of source code must retain the above copyright
-    notice, this list of conditions and the following disclaimer.
-
-  * Redistributions in binary form must reproduce the above copyright
-    notice, this list of conditions and the following disclaimer in the
-    documentation and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS
-BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-```
+minos is under the [MIT licence](LICENSE).
