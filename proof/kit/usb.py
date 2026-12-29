@@ -213,7 +213,8 @@ def wait_until_finished(pc):
     return screen
 
 
-# What the test copy must show: places, words and colours as `screens.md`, 8, lays them down.
+# What the test copy must show: its places, words and colours, written down here a second time, so
+# that a mistake in minos's own code shows.
 
 
 def in_columns(places, parts, mark=False):

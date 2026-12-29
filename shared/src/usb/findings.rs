@@ -14,7 +14,7 @@ use crate::key_decoding::Key;
 use crate::key_meeting::KeyCodes;
 use crate::memory_guard::MOST_GUARDS;
 
-/// Why something failed. `screens.md` calls it the reason.
+/// Why something failed. The USB test copy shows it in words, in the row below what failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reason {
     /// Nothing came within the time it may take.

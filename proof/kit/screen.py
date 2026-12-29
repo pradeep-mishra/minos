@@ -1,8 +1,9 @@
 """Reads a picture of minos's screen: which letter stands in which cell, and in which colour.
 
-Everything here comes from the design (`design-language.md`), not from minos's code. The reader
-looks at every pixel. One that is no part of a letter in its cell fails the check, so a picture that
-can be read has no stray pixel, no wrong colour and no letter off its place.
+The colours, sizes and places are written down here a second time, not taken from minos's code, so
+that a mistake there shows. The reader looks at every pixel. One that is no part of a letter in its
+cell fails the check, so a picture that can be read has no stray pixel, no wrong colour and no letter
+off its place.
 """
 
 import functools

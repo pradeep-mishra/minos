@@ -126,7 +126,7 @@ def answer_on_empty_screen(pc, typed, command):
 
 
 def check_answer(name, answer, typed):
-    """Compares an answer with the words and colours in `screens.md`. What changes from PC to PC or
+    """Compares an answer with the words and colours it must have. What changes from PC to PC or
     from moment to moment is compared by its form; the scenarios S3 and S4 check the values."""
     exact = {
         "clear": [],

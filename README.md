@@ -48,7 +48,8 @@ You need these to get, build and start minos on a Mac:
    rustup target add x86_64-unknown-uefi x86_64-unknown-none
    ```
 
-4. **QEMU**, the emulator. Install Homebrew from [brew.sh](https://brew.sh), then:
+4. **QEMU**, the emulator. Install Homebrew from [brew.sh](https://brew.sh). If its installer ends
+   with commands under `Next steps`, run those too: they let Terminal find `brew`. Then:
 
    ```
    brew install qemu
@@ -78,6 +79,9 @@ onto the window and press Enter.
 
 The first time, this needs the internet. It ends with `The image is ready:` and the place of
 `image/minos.img`, the exact contents of a USB stick that starts minos.
+
+Build again whenever the code has changed, by your hand or by `git pull`. `cargo run start` does not
+build: it starts the image as it is.
 
 ## Start it
 
@@ -240,6 +244,7 @@ When a keyboard does not work on a real PC, this is how to find out why:
    never comes, go on all the same: the row `Now` names the step where minos stopped.
 3. Photograph the whole screen.
 4. Press the A key three times on the keyboard you want to use, and photograph the screen again.
+   That keyboard's row then says `6 times`: pressing a key counts once, and letting it go once more.
 5. Hold the power button until the PC goes dark. In the emulator, press Control and C in Terminal.
 
 What stands out on the screen, with a `>` before it, is what failed or where minos is. Under
@@ -300,6 +305,8 @@ the PC's own.
    It asks for your Mac's password, shows nothing while you type it, and is silent until it is done.
    The Mac may then say that it cannot read the disk. That is expected; choose Eject. If it says
    nothing, eject the stick yourself before you pull it out: `diskutil eject /dev/diskN`.
+
+   All went well if the last line begins with `42991616 bytes transferred`, the size of the image.
 3. **On a Windows laptop, first have your BitLocker recovery key ready.** Windows may ask for it
    after the next step. You find it at [aka.ms/myrecoverykey](https://aka.ms/myrecoverykey).
 4. Turn **Secure Boot** off in the laptop's firmware settings, since minos is not signed. You reach
@@ -317,6 +324,7 @@ section says how to get out.
 | What you see | What to do |
 |---|---|
 | `command not found: cargo` | Open a new Terminal window. If it stays, install Rust. |
+| `command not found: brew` | Run the commands Homebrew's installer showed under `Next steps`, or install Homebrew. Then open a new Terminal window. |
 | ``could not find `Cargo.toml` `` | Terminal is in another folder. Go to the folder `minos`, as in "Build it". |
 | `target may not be installed` | Run the `rustup target add` line from "Install the tools". |
 | ``failed to get `uefi-raw` as a dependency`` | The first build needs the internet. Connect, then build again. |
@@ -324,6 +332,7 @@ section says how to get out.
 | `There is no image yet. Build it first: cargo run build` | Do that, then start again. |
 | `The emulator is not installed. Install it with: brew install qemu` | Do that, then start again. |
 | `Failed to get "write" lock` | minos is already running. Type `shutdown` in its window first. |
+| A line that begins with `dd:`, or fewer bytes than in "Put it on a USB stick" | The stick is not written whole. Find its number again, then run both commands of step 2 again: the first makes the Mac let go of the stick. |
 
 If the emulator no longer reacts, press Control and C together in Terminal. That ends it.
 

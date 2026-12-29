@@ -686,8 +686,8 @@ fn a_hub_that_wants_to_be_asked_every_four_seconds_is_asked_more_often() {
 
 #[test]
 fn a_hub_that_fails_in_use_says_why_and_with_which_number() {
-    // Numbers of table 6-90 of the controller's standard, words of screens.md. 36 is said when a
-    // hub was translating.
+    // Numbers of table 6-90 of the controller's standard, and the words minos has for them. 36 is
+    // said when a hub was translating.
     for (wrong, code, words) in [
         (Wrong::Code(4), " 4", "the connection broke"),
         (Wrong::Code(36), " 36", "the connection broke"),
@@ -866,7 +866,7 @@ fn the_steps_of_a_hub_have_words_of_their_own() {
         .iter()
         .filter_map(|step| step.strip_prefix("Port 1-2: "))
         .collect();
-    // From where a hub's steps are no longer those of a keyboard, in the words of screens.md.
+    // From where a hub's steps are no longer those of a keyboard, in the words on the screen.
     let parts = of_hub
         .iter()
         .position(|step| *step == "asking for its parts");
