@@ -47,6 +47,8 @@ pub fn switch_off_for_usb(
     }
     usb.decisions().begin_guards();
     usb.show(screen);
+    // Those minos found but can say nothing about.
+    let mut left_out = guards.found - known.len();
     for (index, guard) in known.iter().enumerate() {
         let task = memory_guard::task(
             guard,
@@ -55,6 +57,7 @@ pub fn switch_off_for_usb(
             pci::is_graphics,
         );
         let Some(base) = device_window::open_for_guard(index, guard.address) else {
+            left_out += 1;
             continue;
         };
         let registers = Registers { base };
@@ -77,8 +80,7 @@ pub fn switch_off_for_usb(
             result,
         });
     }
-    usb.decisions()
-        .add_guards_left_out(guards.found - known.len());
+    usb.decisions().add_guards_left_out(left_out);
     usb.show(screen);
 }
 
