@@ -1,0 +1,17 @@
+        minos
+        Type help and press Enter to see every command.
+
+        minos could not make a USB device ready. It may be a keyboard.
+        Switch this PC off and on again.
+        If this message comes back, start the USB test copy to see why.
+
+    1 > █
+---
+        TTTTT
+        tttt TTTT ttt ttttt ttttt tt ttt ttttt tttttttt
+
+        ttttt ttttt ttt tttt t ttt tttttt tttttt tt ttt tt t ttttttttt
+        tttttt tttt tt ttt ttt tt tttttt
+        tt tttt ttttttt ttttt ttttt ttttt ttt ttt tttt tttt tt ttt tttt
+
+    m m T

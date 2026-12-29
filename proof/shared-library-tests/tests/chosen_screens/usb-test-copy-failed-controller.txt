@@ -1,0 +1,33 @@
+        minos USB test copy
+
+        Now          Finished
+
+      > Controller 1 00:14.0  8086:7a60  Failed
+                     resetting it: no answer in time.
+                     command 00000002, status 00000801, PCI 0006 0010
+        Memory guard This PC has none
+        PS/2         Does not answer
+
+        Keyboard Data came  Last numbers                 minos understood
+        No keyboard is ready.
+
+        minos has finished looking. USB keyboards ready: 0.
+        Photograph this screen.
+        To switch this PC off, hold the power button until it goes dark.
+---
+        TTTTT ttt tttt tttt
+
+        qqq          tttttttt
+
+      m qqqqqqqqqq q ttttttt  ttttttttt  mmmmmm
+                     mmmmmmmmm mmm mm mmmmmm mm mmmmm
+                     ttttttt ttttttttt tttttt ttttttttt ttt tttt tttt
+        qqqqqq qqqqq tttt tt ttt tttt
+        qqqq         tttt ttt tttttt
+
+        qqqqqqqq qqqq qqqq  qqqq qqqqqqq                 qqqqq qqqqqqqqqq
+        tt tttttttt tt tttttt
+
+        ttttt ttt tttttttt tttttttt ttt ttttttttt tttttt tt
+        tttttttttt tttt ttttttt
+        tt tttttt tttt tt tttt tttt ttt ttttt tttttt ttttt tt tttt ttttt

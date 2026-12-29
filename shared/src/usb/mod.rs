@@ -379,18 +379,18 @@ impl PortSet {
     }
 
     /// Whether nothing is in it.
-    fn is_empty(&self) -> bool {
+    fn is_empty(self) -> bool {
         self.first().is_none()
     }
 
     /// The lowest port in it.
-    fn first(&self) -> Option<u8> {
+    fn first(self) -> Option<u8> {
         self.iter().next()
     }
 
     /// Its ports, the lowest first.
-    fn iter(&self) -> impl Iterator<Item = u8> {
-        (0..=u8::MAX).filter(|&port| self.contains(port))
+    fn iter(self) -> impl Iterator<Item = u8> {
+        (0..=u8::MAX).filter(move |&port| self.contains(port))
     }
 }
 

@@ -1,0 +1,17 @@
+        minos has crashed.
+
+        What   Bad memory access: minos used memory it must not touch.
+        Where  Address 0xdeadbeef000
+        USB    Port 1-6: opening its key channel
+
+        Switch this PC off and on again.
+        If it does not switch off, hold the power button until it does.
+---
+        sssss sss ssssssss
+
+        ssss   xxx xxxxxx xxxxxxx xxxxx xxxx xxxxxx xx xxxx xxx xxxxxx
+        sssss  xxxxxxx xxxxxxxxxxxxx
+        sss    xxxx xxxx xxxxxxx xxx xxx xxxxxxx
+
+        xxxxxx xxxx xx xxx xxx xx xxxxxx
+        xx xx xxxx xxx xxxxxx xxxx xxxx xxx xxxxx xxxxxx xxxxx xx xxxxx

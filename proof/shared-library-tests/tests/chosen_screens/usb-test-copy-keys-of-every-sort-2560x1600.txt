@@ -1,0 +1,53 @@
+        minos USB test copy
+
+        Now          Finished
+
+        Controller 1 00:14.0  8086:7a60  Ready, 26 ports
+                     In use before: 1 4 6 19. After: 1 4 6 19.
+        Controller 2 00:0d.0  8086:a73e  Ready, 4 ports
+                     In use before: none. After: none.
+        Memory guard fed90000 c0000000/0 Graphics only, left alone
+                     fed91000 c0000000/0 Was on, switched off
+        PS/2         Answers
+
+        Port     Device     Speed Kinds               Result
+        1-1      048d:c995  full  3.1.1 3.0.0         Ready as a keyboard
+        1-4      046d:c077  low   3.1.2               No keyboard
+        1-6      048d:c106  full  3.1.1               Ready as a keyboard
+        1-19     0781:5581  super 8.6.80              No keyboard
+
+        Keyboard Data came  Last numbers                 minos understood
+        PS/2     2 times    e0 48                        Up
+        1-1      14 times   01 00 00 39 00 00 00 00 +56  Caps Lock
+      > 1-6      2 times    Reading failed: pulled out.
+
+        minos has finished looking. USB keyboards ready: 2.
+        Photograph this screen, press the A key 3 times, photograph it again.
+        To switch this PC off, hold the power button until it goes dark.
+---
+        TTTTT ttt tttt tttt
+
+        qqq          tttttttt
+
+        qqqqqqqqqq q ttttttt  ttttttttt  tttttt tt ttttt
+                     tt ttt ttttttt t t t ttt tttttt t t t ttt
+        qqqqqqqqqq q ttttttt  ttttttttt  tttttt t ttttt
+                     tt ttt ttttttt ttttt tttttt ttttt
+        qqqqqq qqqqq tttttttt tttttttttt tttttttt ttttt tttt ttttt
+                     tttttttt tttttttttt ttt ttt tttttttt ttt
+        qqqq         ttttttt
+
+        qqqq     qqqqqq     qqqqq qqqqq               qqqqqq
+        ttt      ttttttttt  tttt  ttttt ttttt         ttttt tt t tttttttt
+        ttt      ttttttttt  ttt   ttttt               tt tttttttt
+        ttt      ttttttttt  tttt  ttttt               ttttt tt t tttttttt
+        tttt     ttttttttt  ttttt tttttt              tt tttttttt
+
+        qqqqqqqq qqqq qqqq  qqqq qqqqqqq                 qqqqq qqqqqqqqqq
+        TTTT     T TTTTT    TT TT                        TT
+        TTT      TT TTTTT   TT TT TT TT TT TT TT TT TTT  TTTT TTTT
+      m TTT      T TTTTT    mmmmmmm mmmmmmm mmmmmm mmmm
+
+        ttttt ttt tttttttt tttttttt ttt ttttttttt tttttt tt
+        tttttttttt tttt ttttttt ttttt ttt T ttt t tttttt tttttttttt tt tttttt
+        tt tttttt tttt tt tttt tttt ttt ttttt tttttt ttttt tt tttt ttttt
