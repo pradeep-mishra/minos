@@ -193,7 +193,8 @@ support. USB keyboards do not work either. The next section says how to get out.
 | `command not found: cargo` | Open a new Terminal window. If it stays, install Rust. |
 | ``could not find `Cargo.toml` `` | Terminal is in another folder. Go to this one, as in "Build it". |
 | `target may not be installed` | Run the `rustup target add` line from "Install the tools". |
-| `The kernel could not be built.` or `The bootloader could not be built.` | Read Cargo's message above it. Check the internet connection, and run `rustup update` if Rust is older than 1.100. |
+| ``failed to get `uefi-raw` as a dependency`` | The first build needs the internet. Connect, then build again. |
+| `is not supported by the following package` | Rust is older than 1.100. Run `rustup update`. |
 | `There is no image yet. Build it first: cargo run build` | Do that, then start again. |
 | `The emulator is not installed. Install it with: brew install qemu` | Do that, then start again. |
 | `Failed to get "write" lock` | minos is already running. Type `shutdown` in its window first. |
@@ -242,8 +243,9 @@ python3 proof/verify.py
 This builds minos in a fresh folder, starts it in emulators without a window, types on their
 keyboards and reads their screens. `python3 proof/verify.py --list` names every check.
 
-Some checks measure time and need a quiet Mac, so close other programs first. On a busy Mac they wait
-for up to ten minutes, then say `NOT MEASURED`, which does not count as passed.
+Some checks measure time and need a quiet Mac, so close other programs first. On a busy Mac,
+`key-timing` and `startup-time` wait for up to ten minutes, then say `NOT MEASURED`, which does not
+count as passed. `clock-crosses-midnight` and `clock-keeps-time` do not wait, and can fail there.
 
 ## The font
 
