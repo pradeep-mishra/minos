@@ -8,6 +8,8 @@ use shared::handover::{
     Handover, MOST_MEMORY_AREAS, MemoryArea, PAGE_SIZE, TIMER_REGISTERS_ADDRESS,
 };
 use shared::kernel_file::KernelFile;
+use shared::memory_guard::Guards;
+use shared::text_screen::{Cell, TextScreen};
 use x86_64::instructions::interrupts;
 use x86_64::registers::control::{Cr0, Cr0Flags, Efer, EferFlags};
 use x86_64::registers::model_specific::{ApicBase, Msr};
@@ -61,6 +63,10 @@ pub fn start(
     let timer_registers = ApicBase::read().0.start_address().as_u64();
     layout.map(TIMER_REGISTERS_ADDRESS, timer_registers, 1, Access::Device)?;
 
+    let text_cell_count = TextScreen::cells_needed(&screen.picture());
+    let text_cells_size = text_cell_count * size_of::<Cell>();
+    let text_cells_address = firmware.take_pages(text_cells_size.div_ceil(PAGE_SIZE as usize))?;
+
     // Everything the kernel must reach at its real address. Taking more memory changes who uses a
     // piece of it, but not what is memory, so the list can be read before the last pages are taken.
     let mut memory_map = firmware.take_room_for_memory_map()?;
@@ -93,6 +99,10 @@ pub fn start(
     unsafe {
         handover.write(Handover {
             picture: screen.picture_at(PICTURE_ADDRESS + picture_start),
+            text_cells_address,
+            text_cell_count,
+            counter_steps_per_millisecond: 0,
+            guards: Guards::default(),
             reset_system_address,
             stack_lowest_address: STACK_LOWEST_ADDRESS,
             stack_end_address: STACK_LOWEST_ADDRESS + STACK_PAGES * PAGE_SIZE,

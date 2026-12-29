@@ -1,0 +1,581 @@
+//! USB keyboards: everything minos decides about them, without touching any hardware.
+//!
+//! A USB controller is given orders and answers them. The kernel carries the orders out; which one
+//! comes next is decided here, from what was answered and how much time has passed. So wrong, late
+//! and missing answers can all be tried on the Mac.
+//!
+//! This file holds what both sides agree on. The kernel's main loop goes around like this, without
+//! pause until the prompt comes, and from then on each time the timer wakes it:
+//!
+//! 1. It hands over every [`Answer`] and every piece of [`News`] a controller has for minos.
+//! 2. It asks for the next [`Order`] of that controller, a few times at most, and carries each out.
+//!    In the USB test copy it draws in between, so that a step is on the screen before it is tried.
+//! 3. It asks for key codes, and whether the prompt may come.
+//!
+//! The words in brackets and quotes are the ones of the standard, "xHCI" for short: the
+//! "eXtensible Host Controller Interface", version 1.2. A number such as 4.3 is a section of it.
+
+pub mod entries;
+
+use core::fmt::{self, Display, Formatter};
+
+use crate::key_decoding::Key;
+use crate::key_meeting::KeyCodes;
+use crate::text_screen::TextScreen;
+
+use self::entries::PortState;
+
+/// The most USB controllers minos looks at. More are left out.
+pub const MOST_CONTROLLERS: usize = 8;
+/// The most tries of devices on one controller. Each try has its own [`Place`].
+pub const MOST_PLACES: usize = 64;
+/// The longest answer a device may give, in bytes.
+pub const LONGEST_ANSWER: usize = 4096;
+
+/// A moment, in thousandths of a second since the 2 seconds for USB began. It is always given in
+/// from outside, never goes back, and is only for waiting: the clock chip alone tells the time.
+pub type Moment = u64;
+
+/// One try of a device: a number below [`MOST_PLACES`], counted for each controller by itself. The
+/// kernel keeps memory for each, never used again, so a late answer cannot hit another device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place(pub u8);
+
+/// A port: a socket for a device, or the wiring to one inside the PC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortNumber {
+    /// The controller it belongs to, counted from 1.
+    pub controller: u8,
+    /// Its number on that controller, counted from 1.
+    pub port: u8,
+}
+
+/// How fast a device talks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Speed {
+    /// 1.5 million bits a second.
+    Low,
+    /// 12 million bits a second. Most keyboards.
+    Full,
+    /// 480 million bits a second.
+    High,
+    /// 5,000 million bits a second or more: USB 3.
+    Super,
+}
+
+/// Where a device sits on the PCI bus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct PciPlace {
+    /// The bus.
+    pub bus: u8,
+    /// The slot on the bus, 0 to 31.
+    pub slot: u8,
+    /// The function in the slot, 0 to 7.
+    pub function: u8,
+}
+
+impl Display for PciPlace {
+    /// Writes it as Linux does, such as `00:14.0`.
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        let PciPlace {
+            bus,
+            slot,
+            function,
+        } = self;
+        write!(formatter, "{bus:02x}:{slot:02x}.{function}")
+    }
+}
+
+/// A USB controller, as found on the PCI bus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControllerFacts {
+    /// Where it is.
+    pub place: PciPlace,
+    /// Its maker's number.
+    pub maker: u16,
+    /// The maker's number for this device.
+    pub device: u16,
+    /// Whether it is a USB 3 controller ("xHCI"). The kernel takes no orders for any other.
+    pub is_usb_3: bool,
+}
+
+/// What minos can tell a controller to do. Orders to a device go through its controller too.
+///
+/// The orders above [`Order::AskForDeviceNumber`] are answered at once, all but
+/// [`Order::TakeBack`]. The others take time, and only one of them is under way at any moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    /// Let it answer, and let it reach memory: two settings on the PCI bus.
+    AllowAccess,
+    /// Ask the firmware to let go of it. [`ControllerState::firmware_holds_it`] tells when it has.
+    AskFirmwareToLetGo,
+    /// Take it, whether or not the firmware has let go, and switch off the firmware's own
+    /// interrupts for it ("SMI"). Belongs after [`Order::AskFirmwareToLetGo`] in both cases.
+    Take,
+    /// Read its state. Answered by [`Answer::State`].
+    ReadState,
+    /// Stop it. [`ControllerState::is_stopped`] tells when it has.
+    Stop,
+    /// Take away its access to memory, for good.
+    CutOff,
+    /// Reset it. It has ended once [`ControllerState::is_resetting`] is over; only then does
+    /// [`ControllerState::is_ready`] count (5.4.1). The kernel itself leaves the controller alone
+    /// for the first 1 ms. This also drops whatever order was under way.
+    Reset,
+    /// Give it its lists and start it. Answered by [`Answer::Started`].
+    SetUpAndStart,
+    /// Read the state of all ports. Answered by [`Answer::Ports`]. Allowed as soon as the
+    /// controller is ready, before the reset too.
+    ReadAllPorts,
+    /// Reset a port. Done means only that it has begun; the end comes as [`News::Port`].
+    ResetPort {
+        /// Its number, from 1.
+        port: u8,
+    },
+    /// Take note of a port's news, or it sends no more. Answered by [`Answer::Port`].
+    ClearPortNews {
+        /// Its number, from 1.
+        port: u8,
+    },
+    /// Take back the order under way, which then gets no answer of its own any more. Besides the
+    /// orders answered at once, this is the only one allowed while another is under way. For an
+    /// order to the controller itself the answer comes once it has let go of it (4.6.1.2). A
+    /// question to a device is only forgotten, which is answered at once; its control channel must
+    /// then be left alone.
+    TakeBack,
+    /// Ask the controller for a number for a new device ("Enable Slot"). Answered by
+    /// [`Answer::DeviceNumber`].
+    AskForDeviceNumber {
+        /// The port it is plugged into. The standard ties the kind of number to it.
+        port: u8,
+    },
+    /// Give the device an address, and make its control channel ("Address Device").
+    GiveAddress {
+        /// A place no device has had before.
+        place: Place,
+        /// The number the controller gave it.
+        device: u8,
+        /// The port it is plugged into.
+        port: u8,
+        /// How fast it talks.
+        speed: Speed,
+        /// The most bytes in one message on its control channel, as far as known.
+        message_size: u16,
+    },
+    /// Correct the size of a message on its control channel ("Evaluate Context").
+    SetMessageSize {
+        /// The device.
+        place: Place,
+        /// The size the device itself gave.
+        size: u16,
+    },
+    /// Ask the device something. Answered by [`Answer::Bytes`].
+    Ask {
+        /// The device.
+        place: Place,
+        /// The request. Its last two bytes say how many bytes may come, [`LONGEST_ANSWER`] at
+        /// most.
+        request: [u8; 8],
+    },
+    /// Tell the device something.
+    Tell {
+        /// The device.
+        place: Place,
+        /// The request. Its last two bytes say how many bytes go with it: 0 or 1.
+        request: [u8; 8],
+        /// What goes with it, if anything.
+        byte: Option<u8>,
+    },
+    /// Make the control channel usable again after the device refused or a message went wrong
+    /// ("Reset Endpoint").
+    ClearRefusal {
+        /// The device.
+        place: Place,
+    },
+    /// Open the channel its keys come through ("Configure Endpoint").
+    OpenKeyChannel {
+        /// The device.
+        place: Place,
+        /// The channel as the device names it, such as `0x81` ("endpoint address").
+        channel: u8,
+        /// The most bytes in one message: the lower 11 bits of "wMaxPacketSize".
+        size: u16,
+        /// How many further messages may follow at once, 0 to 2: bits 11 and 12 of
+        /// "wMaxPacketSize". Only a device of high speed has any.
+        burst: u8,
+        /// How often the device wants to be asked, as it says it itself ("bInterval").
+        interval: u8,
+        /// How fast it talks, which decides what the interval means.
+        speed: Speed,
+    },
+    /// Hand over the empty reports, which the controller fills as keys are pressed. From here on
+    /// [`News::Report`] comes, and the kernel hands each report over again by itself.
+    HandOverReports {
+        /// The device.
+        place: Place,
+    },
+    /// Make the key channel usable again and hand over the empty reports anew. If the device
+    /// itself must be told that its refusal is over, that comes before this.
+    ClearKeyChannel {
+        /// The device.
+        place: Place,
+    },
+    /// Give the device's number back ("Disable Slot"), which also closes its key channel. Its
+    /// place is not used again.
+    GiveBack {
+        /// The device, if it got as far as having a place.
+        place: Option<Place>,
+        /// The number the controller gave it.
+        device: u8,
+    },
+}
+
+/// How an order ended. Exactly one comes for each order, unless it was taken back or a reset came
+/// in between. An order that takes time may never be answered: then minos takes it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer<'a> {
+    /// It was carried out, or has begun where the order says so.
+    Done,
+    /// The controller's state, asked for by [`Order::ReadState`].
+    State(ControllerState),
+    /// It is set up and told to start. [`ControllerState::is_stopped`] tells when it runs.
+    Started {
+        /// How many ports it has. They are numbered from 1.
+        port_count: u8,
+        /// Which of them are for USB 3 devices. A socket for these has a second port, for older
+        /// ones.
+        usb_3_ports: PortSet,
+    },
+    /// The state of every port, port 1 first.
+    Ports(&'a [PortState]),
+    /// The state of one port, after its news has been cleared. The news that was cleared is still
+    /// marked in it, since some of it may have come after the kernel last told of it.
+    Port(PortState),
+    /// The number the controller gave a new device, from 1.
+    DeviceNumber(u8),
+    /// What the device answered: only the bytes that really came, perhaps none. Fewer than asked
+    /// for ("short packet", code 13) is a good answer.
+    Bytes(&'a [u8]),
+    /// It went wrong. The number is the controller's own for what happened ("completion code",
+    /// table 6-90).
+    Refused(u8),
+    /// The kernel could not even give the order.
+    NotPossible(NotPossible),
+}
+
+/// Why the kernel could not carry an order out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotPossible {
+    /// There is no memory left.
+    NoMemory,
+    /// The controller cannot reach the memory that is left: it only knows addresses below 4 GB.
+    MemoryOutOfReach,
+    /// What the controller says about itself makes no sense, or the order does not.
+    Senseless,
+    /// The controller does not answer: its registers read all ones.
+    Silent,
+}
+
+/// What a controller has for minos without being asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News<'a> {
+    /// Something changed at a port. It sends no more until [`Order::ClearPortNews`].
+    Port {
+        /// Its number, from 1.
+        port: u8,
+        /// Its state now.
+        state: PortState,
+    },
+    /// A keyboard sent a report.
+    Report {
+        /// The device.
+        place: Place,
+        /// The bytes that really came.
+        bytes: &'a [u8],
+    },
+    /// Nothing more comes from a keyboard: reading it went wrong.
+    ReadingStopped {
+        /// The device.
+        place: Place,
+        /// The controller's own number for what happened.
+        code: u8,
+    },
+    /// The controller says that it is broken, or it no longer answers. Told once for each start.
+    Broken(ControllerState),
+}
+
+/// The state of a controller, with the raw values behind it for the test copy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ControllerState {
+    /// Its registers read all ones: nothing answers there. The rest then means nothing.
+    pub is_silent: bool,
+    /// The firmware still holds it.
+    pub firmware_holds_it: bool,
+    /// A reset is still going on ("HCRST"). Until it ends, nothing else here counts but
+    /// [`ControllerState::is_silent`].
+    pub is_resetting: bool,
+    /// It is ready to take orders ("Controller Not Ready" is over), and no reset is going on.
+    pub is_ready: bool,
+    /// It has stopped.
+    pub is_stopped: bool,
+    /// It says that something inside it went wrong for good.
+    pub is_broken: bool,
+    /// The register that takes orders ("USBCMD"). 0 while the controller is not ready before its
+    /// first reset, since only its state may be touched then.
+    pub command: u32,
+    /// The register that tells its state ("USBSTS").
+    pub status: u32,
+    /// Its settings on the PCI bus.
+    pub pci_command: u16,
+    /// Its state on the PCI bus.
+    pub pci_status: u16,
+}
+
+/// A set of ports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortSet([u64; 4]);
+
+impl PortSet {
+    /// A set with nothing in it.
+    pub const EMPTY: PortSet = PortSet([0; 4]);
+
+    /// Adds a port.
+    pub fn add(&mut self, port: u8) {
+        self.0[usize::from(port / 64)] |= 1 << (port % 64);
+    }
+
+    /// Whether a port is in it.
+    pub fn contains(&self, port: u8) -> bool {
+        self.0[usize::from(port / 64)] & 1 << (port % 64) != 0
+    }
+}
+
+/// A memory guard ("IOMMU"), and what became of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuardFacts {
+    /// The address of its registers.
+    pub address: u64,
+    /// Its state before minos touched it.
+    pub before: GuardState,
+    /// What became of it.
+    pub result: GuardResult,
+}
+
+/// The state of a memory guard. Printed as on the test copy, such as `c0000000/0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuardState {
+    /// Its own account of what is switched on ("global status").
+    pub status: u32,
+    /// Whether it also keeps a part of memory from every device ("protected memory").
+    pub protects_memory: bool,
+}
+
+impl Display for GuardState {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        let GuardState {
+            status,
+            protects_memory,
+        } = self;
+        write!(formatter, "{status:08x}/{}", u8::from(*protects_memory))
+    }
+}
+
+/// What became of a memory guard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuardResult {
+    /// It was off already.
+    Off,
+    /// It was on, and minos switched it off.
+    SwitchedOff,
+    /// It is on: it did not obey. This is its state after the try.
+    StillOn(GuardState),
+    /// It guards nothing but graphics, so minos leaves it alone.
+    GraphicsOnly,
+    /// It guards no USB controller, so minos leaves it alone.
+    NotForUsb,
+}
+
+/// What the kernel tells about the PS/2 keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ps2News {
+    /// It is about to be asked to report its keys.
+    Asked,
+    /// It said that it understood.
+    Answered,
+}
+
+/// Where a key came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeySource {
+    /// The PS/2 keyboard.
+    Ps2,
+    /// A USB keyboard.
+    Usb {
+        /// Its controller, from 1.
+        controller: u8,
+        /// Its place there.
+        place: Place,
+    },
+}
+
+/// What minos is trying at a moment. Printed as `<where>: <step>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// What it is tried on.
+    pub subject: StepSubject,
+    /// The step in words.
+    pub words: &'static str,
+}
+
+/// What a step is tried on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepSubject {
+    /// A controller, by its number from 1.
+    Controller(u8),
+    /// The memory guards.
+    MemoryGuard,
+    /// The PS/2 keyboard.
+    Ps2,
+    /// One port, and the device in it.
+    Port(PortNumber),
+    /// All ports together.
+    AllPorts,
+}
+
+impl Display for Step {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self.subject {
+            StepSubject::Controller(number) => write!(formatter, "Controller {number}")?,
+            StepSubject::MemoryGuard => formatter.write_str("Memory guard")?,
+            StepSubject::Ps2 => formatter.write_str("PS/2")?,
+            StepSubject::Port(PortNumber { controller, port }) => {
+                write!(formatter, "Port {controller}-{port}")?;
+            }
+            StepSubject::AllPorts => formatter.write_str("All ports")?,
+        }
+        write!(formatter, ": {}", self.words)
+    }
+}
+
+/// A message about keyboards on the opening screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Message {
+    /// There is no keyboard minos can use.
+    NoKeyboard,
+    /// A USB keyboard could not be made ready.
+    KeyboardFailed,
+    /// A USB device failed before it said what it is.
+    DeviceFailed,
+    /// A USB controller could not be started.
+    ControllerFailed,
+}
+
+impl Message {
+    /// Prints it, from the start of a row, and ends its last row.
+    pub fn print(self, _screen: &mut TextScreen) {}
+}
+
+/// All that minos knows about USB, and what it does next. The kernel has one, in memory of its own
+/// from the first moment on, so [`UsbDecisions::new`] must stay `const`.
+#[derive(Debug)]
+pub struct UsbDecisions {
+    /// How many controllers there are.
+    controller_count: u8,
+}
+
+impl UsbDecisions {
+    /// Nothing found yet.
+    #[expect(
+        clippy::new_without_default,
+        reason = "only the kernel makes one, once"
+    )]
+    pub const fn new() -> UsbDecisions {
+        UsbDecisions {
+            controller_count: 0,
+        }
+    }
+
+    // What the kernel tells once.
+
+    /// Adds a controller. The first gets number 1. The USB 3 ones come first. Never more than
+    /// [`MOST_CONTROLLERS`] in all.
+    pub fn add_controller(&mut self, _facts: ControllerFacts) {
+        self.controller_count += 1;
+    }
+
+    /// The kernel is about to look at the memory guards.
+    pub fn begin_guards(&mut self) {}
+
+    /// Adds a memory guard, once it is known what became of it.
+    pub fn add_guard(&mut self, _facts: GuardFacts) {}
+
+    /// How many guards the PC has besides those that were added, because there were too many.
+    pub fn add_guards_left_out(&mut self, _count: usize) {}
+
+    /// Tells about the PS/2 keyboard. A PC without that part never answers.
+    pub fn tell_ps2(&mut self, _news: Ps2News, _now: Moment) {}
+
+    /// The kernel can hand out memory from here on. Until this is called, a controller that has
+    /// stopped gets no further order.
+    pub fn memory_is_ready(&mut self) {}
+
+    // The orders.
+
+    /// The next order for a controller, if there is one. Also asked while an order is under way,
+    /// since its time may be over.
+    pub fn next_order(&mut self, _controller: u8, _now: Moment) -> Option<Order> {
+        None
+    }
+
+    /// How the order under way ended.
+    pub fn take_answer(&mut self, _controller: u8, _answer: Answer, _now: Moment) {}
+
+    /// Something a controller has to say by itself.
+    pub fn take_news(&mut self, _controller: u8, _news: News, _now: Moment) {}
+
+    /// Whether every USB 3 controller has stopped or been cut off, so that none writes to memory
+    /// any more.
+    pub fn all_have_stopped(&self) -> bool {
+        true
+    }
+
+    // The keys.
+
+    /// The next key codes from a USB keyboard, repeats of a held key included. All reports that
+    /// are there must have been handed over before.
+    pub fn next_key_codes(&mut self, _now: Moment) -> Option<(KeySource, KeyCodes)> {
+        None
+    }
+
+    /// Tells what minos understood from some codes, of either kind of keyboard.
+    pub fn key_understood(&mut self, _from: KeySource, _codes: KeyCodes, _key: Option<Key>) {}
+
+    // The prompt.
+
+    /// Whether the prompt may come: all has been tried, or the 2 seconds are over.
+    pub fn may_prompt_come(&mut self, _now: Moment) -> bool {
+        true
+    }
+
+    /// The message that belongs on the opening screen, if any.
+    pub fn opening_message(&self) -> Option<Message> {
+        None
+    }
+
+    // The USB test copy.
+
+    /// Whether the test copy has finished looking: all is tried and no port has changed for 2
+    /// seconds, or the 30 seconds are over.
+    pub fn has_finished(&self, _now: Moment) -> bool {
+        true
+    }
+
+    /// Draws the test copy's one screen: only what has changed since the last time.
+    pub fn draw(&mut self, _screen: &mut TextScreen, _now: Moment) {}
+
+    /// The step under way, for the crash screen. None once all has been tried.
+    pub fn step_under_way(&self) -> Option<Step> {
+        None
+    }
+}

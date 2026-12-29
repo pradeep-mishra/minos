@@ -4,6 +4,7 @@
 //! Both programs are always built and packed together, so this one definition is the whole
 //! agreement between them.
 
+use crate::memory_guard::Guards;
 use crate::picture::Picture;
 
 /// Memory is handed out and protected in pages of this many bytes.
@@ -21,6 +22,14 @@ pub const KERNEL_END_ADDRESS: u64 = KERNEL_LOWEST_ADDRESS + 64 * 1024 * 1024;
 
 /// Where the kernel reaches the registers of the processor's own timer ("local APIC").
 pub const TIMER_REGISTERS_ADDRESS: u64 = 0xffff_ffff_a000_0000;
+
+/// Where the kernel reaches the registers of the PC's other devices: an empty stretch of 2 MB. The
+/// bootloader prepares the memory layout for it, and the kernel makes its pages lead to a device
+/// once it has found one. First come the USB controllers, 64 KB for each, then the memory guards.
+pub const DEVICE_WINDOW_ADDRESS: u64 = 0xffff_ffff_b000_0000;
+
+/// Bytes in that stretch.
+pub const DEVICE_WINDOW_SIZE: u64 = 2 * 1024 * 1024;
 
 /// The most memory areas the handover can list. Neighbours of the same kind are joined first, so
 /// real PCs stay far below this.
@@ -46,6 +55,16 @@ pub struct MemoryArea {
 pub struct Handover {
     /// The screen's picture memory ("framebuffer"), already reachable at the address inside.
     pub picture: Picture,
+    /// Address of the memory for the text screen's cells. The bootloader takes it, so that the
+    /// kernel can show something before it hands out any memory itself.
+    pub text_cells_address: u64,
+    /// How many cells there is room for.
+    pub text_cell_count: usize,
+    /// How many steps the processor's own counter ("TSC") takes in a thousandth of a second. The
+    /// bootloader measures it while the firmware can still wait for a known time.
+    pub counter_steps_per_millisecond: u64,
+    /// The PC's memory guards, which may keep USB controllers from minos's memory.
+    pub guards: Guards,
     /// Address of the firmware's `ResetSystem` call, which restarts the PC or switches it off.
     pub reset_system_address: u64,
     /// Lowest address of the kernel's stack. The page below it is left empty (a "guard page"), so

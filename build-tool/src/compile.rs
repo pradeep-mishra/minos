@@ -25,6 +25,7 @@ pub fn build_image(project: &Path, edition: Edition) -> Result<(), String> {
     let features: &[&str] = match edition {
         Edition::Normal => &[],
         Edition::CrashTest => &["--features", "crash-test"],
+        Edition::UsbTest => &["--features", "usb-test"],
     };
     let kernel = compile(
         project,

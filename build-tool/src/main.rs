@@ -5,9 +5,10 @@
 //! cargo run build          builds image/minos.img
 //! cargo run start          starts that image in the emulator
 //! cargo run crash-test     builds image/minos-crash-test.img and starts it
+//! cargo run usb-test       builds image/minos-usb-test.img and starts it
 //! ```
 //!
-//! Any further words after `start` and `crash-test` go to the emulator, after minos's own settings;
+//! Any further words after the last three go to the emulator, after minos's own settings;
 //! there a later setting wins over an earlier one.
 
 mod compile;
@@ -15,16 +16,18 @@ mod emulator;
 mod image;
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Which of the two copies of minos is meant.
+/// Which of the three copies of minos is meant.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Edition {
     /// minos as it goes on a stick.
     Normal,
     /// The same with the `crash` command added.
     CrashTest,
+    /// The same driver for USB, but the screen shows every step it takes instead of a prompt.
+    UsbTest,
 }
 
 impl Edition {
@@ -33,6 +36,7 @@ impl Edition {
         match self {
             Edition::Normal => "image/minos.img",
             Edition::CrashTest => "image/minos-crash-test.img",
+            Edition::UsbTest => "image/minos-usb-test.img",
         }
     }
 }
@@ -56,15 +60,24 @@ fn run() -> Result<(), String> {
     match task.as_str() {
         "build" if emulator_words.is_empty() => compile::build_image(&project, Edition::Normal),
         "start" => emulator::start(&project, Edition::Normal, &emulator_words),
-        "crash-test" => {
-            compile::build_image(&project, Edition::CrashTest)?;
-            emulator::start(&project, Edition::CrashTest, &emulator_words)
-        }
+        "crash-test" => build_and_start(&project, Edition::CrashTest, &emulator_words),
+        "usb-test" => build_and_start(&project, Edition::UsbTest, &emulator_words),
         _ => Err(
-            "Use one of these:\n  cargo run build\n  cargo run start\n  cargo run crash-test"
+            "Use one of these:\n  cargo run build\n  cargo run start\n  cargo run crash-test\n  \
+             cargo run usb-test"
                 .to_string(),
         ),
     }
+}
+
+/// Builds one of the test copies and starts it.
+fn build_and_start(
+    project: &Path,
+    edition: Edition,
+    emulator_words: &[String],
+) -> Result<(), String> {
+    compile::build_image(project, edition)?;
+    emulator::start(project, edition, emulator_words)
 }
 
 /// The project's own folder. Cargo says where the build tool's source is, so this is right in any

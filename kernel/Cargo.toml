@@ -12,6 +12,8 @@ workspace = true
 [features]
 # Adds the `crash` command, which breaks minos on purpose. Only the crash-test copy is built with it.
 crash-test = []
+# Shows every USB step on one screen in place of the prompt. Only the USB test copy is built with it.
+usb-test = []
 
 [dependencies]
 shared.workspace = true

@@ -5,6 +5,7 @@ use core::fmt::{self, Display, Formatter};
 
 use crate::light_screen::LightScreen;
 use crate::picture::Picture;
+use crate::usb::Step;
 
 /// What went wrong inside minos.
 #[derive(Clone, Copy)]
@@ -36,7 +37,9 @@ pub enum CrashCause<'a> {
 
 /// Takes the screen over without asking anybody, and shows that minos has crashed, why, and what to
 /// do. Takes no memory and waits for nothing.
-pub fn show(picture: Picture, cause: CrashCause) {
+///
+/// `usb_step` is what the USB test copy was trying on USB at that moment. It gets a row of its own.
+pub fn show(picture: Picture, cause: CrashCause, usb_step: Option<Step>) {
     let mut screen = LightScreen::take_over(picture);
     screen.title("minos has crashed.");
     screen.blank_row();
@@ -59,6 +62,9 @@ pub fn show(picture: Picture, cause: CrashCause) {
             screen.labelled_line(WHERE, format_args!("Address {address:#x}"));
         }
     }
+    if let Some(step) = usb_step {
+        screen.labelled_line(USB, step);
+    }
     screen.blank_row();
     screen.line("Switch this PC off and on again.");
     screen.line("If it does not switch off, hold the power button until it does.");
@@ -68,6 +74,8 @@ pub fn show(picture: Picture, cause: CrashCause) {
 const WHAT: &str = "What";
 /// The label before the place where it went wrong.
 const WHERE: &str = "Where";
+/// The label before the USB step that was being tried.
+const USB: &str = "USB";
 
 /// A processor fault, by the processor's number for it. Printed, it becomes words.
 struct FaultInWords(u8);

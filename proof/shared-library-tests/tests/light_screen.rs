@@ -15,7 +15,7 @@ fn crash(width: u32, height: u32, cause: CrashCause) -> Reading {
         screen.print_as_typed(shared::text_screen::Ink::Text, "m".repeat(200));
         screen.end_line();
     }
-    crash_message::show(test.picture(), cause);
+    crash_message::show(test.picture(), cause, None);
     assert_eq!(test.pixel(0, 0), look::CRASH_GROUND);
     test.read()
 }

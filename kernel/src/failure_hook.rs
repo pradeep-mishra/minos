@@ -41,7 +41,7 @@ pub fn stop_with_message(cause: CrashCause) -> ! {
     if let Some(handover) = handover
         && !failed_before
     {
-        crash_message::show(handover.picture, cause);
+        crash_message::show(handover.picture, cause, None);
         // The processor gathers what is written to the picture memory before it sends it on. A
         // stopped processor might keep the last of it for ever, so this makes it send everything.
         fence(Ordering::SeqCst);

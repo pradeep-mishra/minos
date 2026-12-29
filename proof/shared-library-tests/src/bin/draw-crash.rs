@@ -29,6 +29,6 @@ fn main() {
         other => panic!("{other} is no message this program draws"),
     };
     let screen = TestScreen::new(1280, 800);
-    crash_message::show(screen.picture(), cause);
+    crash_message::show(screen.picture(), cause, None);
     screen.save_picture(file);
 }
