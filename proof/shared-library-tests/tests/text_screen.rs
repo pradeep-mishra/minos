@@ -274,3 +274,40 @@ fn a_long_line_scrolls_the_screen_and_a_short_one_leaves_nothing_behind() {
     screen.end_typed_line();
     assert_eq!(test.read().words[22], "    7 > date");
 }
+
+#[test]
+fn rows_at_fixed_places_keep_nothing_of_what_stood_there() {
+    for (width, height, columns, rows) in SCREENS {
+        let test = TestScreen::new(width, height);
+        let mut screen = test.text_screen();
+        assert_eq!(screen.text_width() as usize, columns);
+        assert_eq!(screen.row_count() as usize, rows);
+        let last = screen.row_count() - 1;
+        for row in 0..=last {
+            screen
+                .row(row, true)
+                .put(Ink::Typed, "m".repeat(columns + 5));
+        }
+        let full = format!("      > {}", "m".repeat(columns));
+        assert_eq!(test.read().words, vec![full.clone(); rows]);
+
+        // Two parts at their columns, one that reaches into the next, and a row below the last.
+        screen
+            .row(0, false)
+            .put(Ink::Quiet, "Now")
+            .at(13)
+            .put(Ink::Text, "Finished");
+        screen
+            .row(1, true)
+            .put(Ink::Text, "a long word")
+            .at(5)
+            .put(Ink::Text, "next");
+        screen.row(last, false);
+        screen.row(last + 1, true).put(Ink::Text, "nowhere");
+        let words = test.read().words;
+        assert_eq!(words[0], at_text_column("Now          Finished"));
+        assert_eq!(words[1], "      > a long word next");
+        assert_eq!(words[2], full);
+        assert_eq!(words.len(), rows - 1, "the last row is empty again");
+    }
+}

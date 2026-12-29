@@ -1,5 +1,5 @@
-"""USB for the checks: keyboards that are typed on one at a time, other devices, the USB test copy and
-what its screen must hold, and the emulator's record of what minos asked a keyboard.
+"""USB for the checks: keyboards that are typed on one at a time, other devices, the USB test copy
+and what its screen must hold, and the emulator's record of what minos asked a keyboard.
 
 A key sent to the emulator goes to whichever keyboard it thinks best. So each USB keyboard here is
 tied to a display of its own, which nobody looks at: keys sent to that display reach only it. Keys
@@ -11,7 +11,7 @@ import threading
 import time
 
 from kit.checks import Failure
-from kit.emulator import KEY_PAUSE, Emulator, key_for
+from kit.emulator import KEY_PAUSE, Emulator
 from kit.project import readme_command
 from kit.screen import EMPTY_ROW, MARK, QUIET, TYPED, line
 
@@ -54,45 +54,72 @@ NO_PS2 = ["-machine", "i8042=off"]
 """Words that take the PC's PS/2 part away, and its keyboard with it."""
 
 MORE_PORTS = device("qemu-xhci", id="more", p2=15, p3=15)
-"""Words that add a second controller, with 30 ports. The README's own has 8, and the emulator adds a
-hub by itself when they run out. Its devices are put on `bus="more.0"`."""
+"""Words that add a second controller, with 30 ports. The README's own has 8, and the emulator adds
+a hub by itself when they run out. Its devices are put on `bus="more.0"`."""
 
 
 # Keys for one keyboard.
 
 
-def send_key_on(pc, name, key, is_down):
-    """Presses a key of one USB keyboard, or lets it go."""
-    event = {"type": "key", "data": {"down": is_down, "key": {"type": "qcode", "data": key}}}
-    pc.ask("input-send-event", device=display_of(name), events=[event])
-    time.sleep(KEY_PAUSE)
+class OneKeyboard:
+    """A running emulator all of whose keys go to one USB keyboard. In everything else it is the
+    emulator itself, so a check written for the PS/2 keyboard works with it as it is."""
+
+    def __init__(self, pc, name):
+        self.pc = pc
+        self.name = name
+
+    def __getattr__(self, name):
+        return getattr(self.pc, name)
+
+    def __enter__(self):
+        self.pc.__enter__()
+        return self
+
+    def __exit__(self, *problem):
+        self.pc.__exit__(*problem)
+
+    def send_key(self, key, is_down):
+        """Presses a key of this keyboard, or lets it go."""
+        event = {"type": "key", "data": {"down": is_down, "key": {"type": "qcode", "data": key}}}
+        self.pc.ask("input-send-event", device=display_of(self.name), events=[event])
+        time.sleep(KEY_PAUSE)
+
+    # These send each key through the function above.
+    press = Emulator.press
+    type = Emulator.type
+    run = Emulator.run
+    run_last = Emulator.run_last
+
+
+class RunOnUsb:
+    """The run, but every minos it starts has a USB keyboard and is typed on through that one."""
+
+    def __init__(self, run, *keyboard_words):
+        self.run = run
+        self.words = keyboard_words or keyboard("usb")
+
+    def __getattr__(self, name):
+        return getattr(self.run, name)
+
+    def start(self, evidence, *extra_words, image=None):
+        """Starts minos with the README's start command, as the run itself does."""
+        return OneKeyboard(self.run.start(evidence, *self.words, *extra_words, image=image), "usb")
 
 
 def press_on(pc, name, *keys):
     """Presses keys of one USB keyboard and lets them go, all held together."""
-    pc.evidence.note(f"keys on {name}", "+".join(keys))
-    for key in keys:
-        send_key_on(pc, name, key, True)
-    for key in reversed(keys):
-        send_key_on(pc, name, key, False)
+    OneKeyboard(pc, name).press(*keys)
 
 
 def type_on(pc, name, words):
     """Types some text on one USB keyboard."""
-    pc.evidence.note(f"typed on {name}", words)
-    for character in words:
-        key, needs_shift = key_for(character)
-        keys = ["shift", key] if needs_shift else [key]
-        for one in keys:
-            send_key_on(pc, name, one, True)
-        for one in reversed(keys):
-            send_key_on(pc, name, one, False)
+    OneKeyboard(pc, name).type(words)
 
 
 def run_on(pc, name, words):
     """Types a line on one USB keyboard and presses its Enter."""
-    type_on(pc, name, words)
-    press_on(pc, name, "ret")
+    OneKeyboard(pc, name).run(words)
 
 
 # The USB test copy.
@@ -231,8 +258,8 @@ def guard_row(address, state, result, failed=False):
 
 
 def finished_screen(controllers, devices, keyboards, ready, guard=NO_GUARD, ps2=True):
-    """The whole screen of a test copy that has finished. The first two are lists of rows; with
-    none for the devices the PC has no controller for them, and their table is left out."""
+    """The whole screen of a test copy that has finished. The first three are lists of rows. No list
+    for the devices stands for a PC without a controller for them: their table is left out."""
     answer = "Answers" if ps2 else "Does not answer"
     screen = [
         line(("minos", TYPED), " USB test copy"),
@@ -247,16 +274,14 @@ def finished_screen(controllers, devices, keyboards, ready, guard=NO_GUARD, ps2=
     if devices is not None:
         heads = ("Port", "Device", "Speed", "Kinds", "Result")
         screen += [in_columns(DEVICES, [(head, QUIET) for head in heads]), *devices, EMPTY_ROW]
-    if keyboards:
-        heads = ("Keyboard", "Data came", "Last numbers", "minos understood")
-        screen += [in_columns(KEYBOARDS, [(head, QUIET) for head in heads]), *keyboards, EMPTY_ROW]
+    heads = ("Keyboard", "Data came", "Last numbers", "minos understood")
+    screen.append(in_columns(KEYBOARDS, [(head, QUIET) for head in heads]))
+    screen += [*(keyboards or [line("No keyboard is ready.")]), EMPTY_ROW]
+    press_a = ["Photograph this screen, press the ", ("A", TYPED), " key 3 times,"]
+    press_a.append(" photograph it again.")
     return screen + [
         line(f"{FINISHED} USB keyboards ready: {ready}."),
-        line(
-            "Photograph this screen, press the ",
-            ("A", TYPED),
-            " key 3 times, photograph it again.",
-        ),
+        line(*press_a) if keyboards else line("Photograph this screen."),
         line("To switch this PC off, hold the power button until it goes dark."),
     ]
 
@@ -268,8 +293,9 @@ RECORD_HEAD = 24
 ENTRY_HEAD = struct.Struct("<IIII")
 """What the record's own form ("pcap") puts before each entry: two of time, two of length."""
 MESSAGE = struct.Struct("<QcBBBHcc")
-"""How each entry begins, in the form Linux records USB in: its number, whether something is asked or
-answered, the sort of channel, the channel, the device, the bus, and whether a request is in it."""
+"""How each entry begins, in the form Linux records USB in: its number, whether something is asked
+or answered, the sort of channel, the channel, the device, the bus, whether a request is in it, and
+whether data is."""
 REQUEST_PLACE = 40
 """Where the 8 bytes of the request stand in an entry."""
 DATA_PLACE = 64

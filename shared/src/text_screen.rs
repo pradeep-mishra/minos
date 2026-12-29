@@ -387,10 +387,13 @@ impl FixedRow<'_> {
         }
     }
 
-    /// Fills the next cell, if there is one.
+    /// Fills the next cell, if the row has one left. Below the last row nothing is filled, but it is
+    /// counted all the same.
     fn set(&mut self, cell: Cell) {
-        if self.row < self.screen.grid.rows() && self.column < self.screen.grid.text_end() {
-            self.screen.set(self.column, self.row, cell);
+        if self.column < self.screen.grid.text_end() {
+            if self.row < self.screen.grid.rows() {
+                self.screen.set(self.column, self.row, cell);
+            }
             self.column += 1;
         }
     }
