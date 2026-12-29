@@ -328,6 +328,10 @@ pub struct Port {
     pub drops_off_at_reset: bool,
     /// Whether a USB 3 port got stuck, and needs a reset.
     pub is_stuck: bool,
+    /// How long after a change the controller tells of it. Its register says so at once.
+    pub tells_after: Moment,
+    /// Since when there is something to tell.
+    news_since: Option<Moment>,
     /// When the reset under way ends.
     reset_ends: Option<Moment>,
     /// When the device shows up.
@@ -1090,7 +1094,11 @@ impl Controller {
                     device.on_since = Some(now);
                 }
             }
-            if one.state != one.told && one.state & (DEVICE_NEWS | RESET_NEWS) != 0 {
+            if one.state != one.told
+                && one.state & (DEVICE_NEWS | RESET_NEWS) != 0
+                && now >= *one.news_since.get_or_insert(now) + one.tells_after
+            {
+                one.news_since = None;
                 one.told = one.state;
                 let state = PortState(one.state);
                 minos.take_news(number, News::Port { port, state }, now);
@@ -1161,6 +1169,13 @@ impl Controller {
     pub fn pull_out_of_hub(&mut self, path: &[u8]) -> Device {
         let (port, hub) = path.split_last().expect("a port is named");
         let device = self.hub_behind(hub).pull_out(*port);
+        self.nobody_answers(&device);
+        device
+    }
+
+    /// A device was pulled out with all that is behind it. The controller still has their numbers,
+    /// and every message to them breaks.
+    fn nobody_answers(&mut self, device: &Device) {
         for (_, one) in device.all() {
             if let Some(place) = one.place {
                 self.gone.push(Device {
@@ -1174,7 +1189,6 @@ impl Controller {
                 }
             }
         }
-        device
     }
 
     /// Plugs something into a hub's port.
@@ -1189,7 +1203,9 @@ impl Controller {
         port.state = HAS_POWER | DEVICE_NEWS;
         port.shows_up = None;
         port.reset_ends = None;
-        port.device.take().expect("a device is plugged in")
+        let device = port.device.take().expect("a device is plugged in");
+        self.nobody_answers(&device);
+        device
     }
 
     /// Plugs something in.

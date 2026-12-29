@@ -636,9 +636,17 @@ fn a_port_the_hub_switches_off_by_itself_is_begun_anew() {
 #[test]
 fn a_hub_that_draws_too_much_gets_no_power_before_that_is_over() {
     // The played hub stops the test if one of its ports is switched on too early (11.12.5).
-    for (time, reports_every) in [(5, 32), (300, 32), (5000, 255), (100, 255)] {
+    for (time, reports_every, reports_itself_after) in [
+        (5, 32, 0),
+        (300, 32, 0),
+        (5000, 255, 0),
+        (100, 255, 0),
+        (1000, 32, 500),
+    ] {
         let mut pc = pc_with(hub_with(Device::legion_keyboard())).with_screen(1280, 800);
-        pc.controller().hub_behind(&[2]).reports_every = reports_every;
+        let hub = pc.controller().hub_behind(&[2]);
+        hub.reports_every = reports_every;
+        hub.reports_itself_after = reports_itself_after;
         pc.run_to_prompt();
         pc.controller().hub_behind(&[2]).hub_draws_too_much();
         pc.run_for(time);
@@ -902,9 +910,9 @@ fn quick_rounds() -> impl Iterator<Item = (Moment, Moment)> {
     stays_in.flat_map(|time| [50, 300].map(|out| (time, out)))
 }
 
-/// Pulls something out and plugs it in again, eight times, and leaves it in for good.
-fn go_in_and_out(pc: &mut Pc, path: &[u8], (stays_in, stays_out): (Moment, Moment)) {
-    for _ in 0..8 {
+/// Pulls something out and plugs it in again so many times, and leaves it in for good.
+fn go_in_and_out(pc: &mut Pc, path: &[u8], times: usize, (stays_in, stays_out): (Moment, Moment)) {
+    for _ in 0..times {
         let device = match path {
             [port] => pc.controller().pull_out(*port),
             _ => pc.controller().pull_out_of_hub(path),
@@ -929,7 +937,7 @@ fn a_keyboard_that_goes_in_and_out_of_a_hub_quickly_types_once_it_stays() {
             let mut pc = pc_with(Device::hub(speed, devices));
             pc.controller().hub_behind(&[2]).reports_every = reports_every;
             pc.run_to_prompt();
-            go_in_and_out(&mut pc, &[2, 1], (stays_in, stays_out));
+            go_in_and_out(&mut pc, &[2, 1], 8, (stays_in, stays_out));
             pc.run_for(LIMIT - stays_in);
             let is_ready = pc.controller().device_behind(&[2, 1]).reads;
             assert!(
@@ -950,7 +958,7 @@ fn a_hub_and_a_keyboard_straight_on_the_pc_go_in_and_out_quickly_too() {
             pc.controller().hub_behind(&[2]).reports_every = 255;
             pc.run_to_prompt();
             pc.run_for(500);
-            go_in_and_out(&mut pc, path, times);
+            go_in_and_out(&mut pc, path, 8, times);
             pc.run_for(2 * LIMIT);
             let is_ready = pc.controller().device_behind(&[2, 1, 1]).reads;
             assert!(is_ready, "{path:?}, (in, out): {times:?}");
@@ -959,10 +967,68 @@ fn a_hub_and_a_keyboard_straight_on_the_pc_go_in_and_out_quickly_too() {
     for times in quick_rounds() {
         let mut pc = pc_with(Device::legion_keyboard());
         pc.run_to_prompt();
-        go_in_and_out(&mut pc, &[2], times);
+        go_in_and_out(&mut pc, &[2], 8, times);
         pc.run_for(LIMIT - times.0);
         let is_ready = pc.controller().device_behind(&[2]).reads;
         assert!(is_ready, "(in, out): {times:?}");
+    }
+}
+
+#[test]
+fn a_message_that_breaks_before_the_pull_out_is_told_is_no_failure_of_the_device() {
+    // Pulled out each time just as it is asked what it is. The controller tells of it 20 ms later,
+    // a hub up to 255 ms later.
+    for path in [&[2][..], &[2, 1]] {
+        let mut pc = if path.len() == 1 {
+            pc_with(Device::legion_keyboard())
+        } else {
+            pc_with(hub_with(Device::legion_keyboard()))
+        };
+        pc.controller().port(2).tells_after = 20;
+        if path.len() > 1 {
+            pc.controller().hub_behind(&[2]).reports_every = 255;
+        }
+        pc.run_to_prompt();
+        pc.run_for(500);
+        go_in_and_out(&mut pc, path, 1, (1, 300));
+        let is_address = |order: &Order| matches!(order, Order::GiveAddress { port: 2, .. });
+        for _ in 0..5 {
+            let (before, began) = (pc.controller().orders_like(is_address).len(), pc.now);
+            while pc.controller().orders_like(is_address).len() == before {
+                assert!(pc.now < began + LIMIT, "{path:?}: it is not tried any more");
+                pc.look();
+            }
+            go_in_and_out(&mut pc, path, 1, (1, 300));
+        }
+        pc.run_for(LIMIT);
+        assert_types(&mut pc, path, A, "a");
+    }
+}
+
+#[test]
+fn tries_that_failed_are_forgotten_once_a_keyboard_works() {
+    // It needs three tries each time, straight on the PC and behind a hub.
+    for path in [&[2][..], &[2, 1]] {
+        let device = Device::legion_keyboard();
+        let mut pc = pc_with(if path.len() == 1 {
+            device
+        } else {
+            hub_with(device)
+        });
+        let gets_address = move |order: &Order| {
+            let route = u32::from(path.len() > 1);
+            matches!(order, Order::GiveAddress { port: 2, hubs, .. } if hubs.route == route)
+        };
+        pc.controller().goes_wrong(2, Wrong::Code(4), gets_address);
+        pc.run_to_prompt();
+        pc.run_for(500);
+        for _ in 0..4 {
+            assert_types(&mut pc, path, A, "a");
+            pc.controller().goes_wrong(2, Wrong::Code(4), gets_address);
+            // Away for so short a time that it counts as the same device.
+            go_in_and_out(&mut pc, path, 1, (LIMIT, 300));
+        }
+        assert_types(&mut pc, path, A, "a");
     }
 }
 

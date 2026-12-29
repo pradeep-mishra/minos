@@ -33,6 +33,11 @@ pub struct Hub {
     pub reports_every: Moment,
     /// How long the reset of a port takes, 10 to 20 ms by the standard. None: it never ends.
     pub reset_takes: Option<Moment>,
+    /// How long after its ports have lost their power it says that too much flows. Then the report
+    /// that names the ports comes before the one about the hub itself.
+    pub reports_itself_after: Moment,
+    /// Since when it could.
+    own_news_since: Option<Moment>,
     /// How often the controller asks it, as minos has told it.
     pub(super) asked_every: Moment,
     /// When it may report next.
@@ -83,6 +88,8 @@ impl Hub {
             ports: ports.collect(),
             reports_every: 32,
             reset_takes: Some(15),
+            reports_itself_after: 0,
+            own_news_since: None,
             asked_every: 0,
             next_report: 0,
             state: 0,
@@ -98,6 +105,7 @@ impl Hub {
         });
         Hub {
             ports: ports.collect(),
+            own_news_since: None,
             asked_every: 0,
             next_report: 0,
             state: 0,
@@ -189,7 +197,11 @@ impl Hub {
     /// listens: a bit for each port with news (11.12.4).
     pub(super) fn pass_time(&mut self, now: Moment, has_listener: bool) -> Option<Vec<u8>> {
         let mut report = vec![0; self.ports.len() / 8 + 1];
-        report[0] = u8::from(self.news != 0); // Bit 0 stands for the hub itself.
+        if self.news == 0 {
+            self.own_news_since = None;
+        } else if now >= *self.own_news_since.get_or_insert(now) + self.reports_itself_after {
+            report[0] = 1; // Bit 0 stands for the hub itself.
+        }
         for (port, one) in (1..).zip(&mut self.ports) {
             if one.shows_up.is_some_and(|time| now >= time)
                 && let Some(device) = &one.device
