@@ -90,8 +90,8 @@ Seven of them in use. The number is minos's own count; you type what comes after
 
     3 > memory
         Total   255 MB
-        Used      6 MB
-        Free    249 MB
+        Used      7 MB
+        Free    248 MB
 
     4 > devices
         Position  Maker  Device  Kind
@@ -309,9 +309,10 @@ python3 proof/verify.py
 This builds minos in a fresh folder, starts it in emulators without a window, types on their
 keyboards and reads their screens. `python3 proof/verify.py --list` names every check.
 
-Some checks measure time and need a quiet Mac, so close other programs first. On a busy Mac,
-`key-timing` and `startup-time` wait for up to ten minutes, then say `NOT MEASURED`, which does not
-count as passed. `clock-crosses-midnight` and `clock-keeps-time` do not wait, and can fail there.
+Some checks measure time and need a quiet Mac, so close other programs first. On a busy Mac, those
+whose names end in `key-timing` or `startup-time`, five in all, wait for up to ten minutes, then say
+`NOT MEASURED`, which does not count as passed. `clock-crosses-midnight` and `clock-keeps-time` do
+not wait, and can fail there.
 
 ## The font
 

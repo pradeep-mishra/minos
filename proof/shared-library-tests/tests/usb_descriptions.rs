@@ -4,8 +4,8 @@
 
 mod played_usb;
 
-use played_usb::{Controller, Device, KEYBOARD, MOUSE, Pc, Port, Ps2, STICK, parts};
-use shared::usb::{Order, Speed};
+use played_usb::{Controller, Device, KEYBOARD, MOUSE, Pc, Port, Ps2, STICK, Wrong, parts};
+use shared::usb::{Message, Order, Speed};
 
 /// The result minos gives a device that describes itself like this, with the row under it.
 fn result_of(description: Vec<u8>, parts: Vec<u8>) -> (String, String, Pc) {
@@ -51,19 +51,59 @@ fn opened(parts: Vec<u8>) -> Option<Order> {
 }
 
 #[test]
-fn a_description_cut_anywhere_is_refused_or_read_as_far_as_it_makes_sense() {
-    let whole = parts(&[KEYBOARD, MOUSE], 8, 10);
-    // The pieces are 9 bytes for the setup, then for each part 9, 9 and 7. A cut between two of
-    // them leaves whole pieces: what is there is used.
-    let piece_ends = [9, 18, 27, 34, 43, 52, 59];
-    for length in 0..whole.len() {
-        let cut = whole[..length].to_vec();
-        let refused = is_refused(cut);
-        // Up to 27 the channel of the keyboard is missing, up to 9 the keyboard itself.
-        let is_usable = piece_ends.contains(&length) && (length >= 34 || length == 9);
-        assert_eq!(refused, !is_usable, "cut after {length} bytes");
+fn a_description_cut_short_counts_only_with_a_whole_keyboard_in_it() {
+    // The pieces are 9 bytes for the setup, then for each part 9, 9 and 7. So a first keyboard is
+    // there in whole after 34 bytes, with the channel for its keys, and a second after 59.
+    for (kinds, whole_keyboard) in [([KEYBOARD, MOUSE], 34), ([MOUSE, KEYBOARD], 59)] {
+        let whole = parts(&kinds, 8, 10);
+        assert_eq!(whole.len(), 59);
+        for length in 0..=whole.len() {
+            assert_eq!(
+                is_refused(whole[..length].to_vec()),
+                length < whole_keyboard,
+                "{kinds:?} cut after {length} bytes"
+            );
+        }
     }
-    assert!(!is_refused(whole));
+    // A mouse that came whole may have a keyboard behind it.
+    let mouse = parts(&[MOUSE, MOUSE], 8, 10);
+    assert!(is_refused(mouse[..34].to_vec()));
+    assert!(!is_refused(mouse));
+
+    // What is wrong for another reason than the cut stays wrong behind a keyboard too.
+    let mut wrong = parts(&[KEYBOARD, MOUSE], 8, 10);
+    wrong[34] = 0;
+    assert!(is_refused(wrong[..50].to_vec()));
+}
+
+#[test]
+fn a_description_cut_short_is_asked_for_again() {
+    let device = Device::new(Speed::Full, (0x1234, 0x5678), 8, &[MOUSE, KEYBOARD]);
+    let asks_for_all = |order: &Order| matches!(order, Order::Ask { request, .. } if request[3] == 2 && request[6] == 59);
+    for length in [9, 34] {
+        // Once: the second try makes it ready.
+        for (times, result) in [(1, "Ready as a keyboard"), (3, "Failed, port 00000603")] {
+            let mut pc = Pc::new(
+                vec![Controller::new(vec![Port::with(device.clone())])],
+                Ps2::Silent,
+            )
+            .with_screen(1280, 800);
+            let short = device.parts[..length].to_vec();
+            pc.controller()
+                .goes_wrong(times, Wrong::Says(short), asks_for_all);
+            pc.run_to_finish();
+            let words = pc.read().words;
+            assert!(
+                words
+                    .iter()
+                    .any(|row| row.contains("1-1 ") && row.ends_with(result)),
+                "{length} bytes, {times} times: {words:#?}"
+            );
+            // Always short: nobody may be told to plug in the keyboard that is there.
+            let message = (times == 3).then_some(Message::DeviceFailed);
+            assert_eq!(pc.minos.opening_message(), message);
+        }
+    }
 }
 
 #[test]
@@ -97,10 +137,12 @@ fn a_head_that_makes_no_sense_is_refused() {
         too_short[2..4].copy_from_slice(&whole.to_le_bytes());
         assert!(is_refused(too_short), "{whole} bytes in all");
     }
-    // It says more than there is. What came is whole, so it counts.
-    let mut too_long = good.clone();
-    too_long[2..4].copy_from_slice(&300_u16.to_le_bytes());
-    assert!(!is_refused(too_long));
+    // It says more than there is. A keyboard that came whole is used all the same.
+    for (kind, is_wrong) in [(KEYBOARD, false), (MOUSE, true)] {
+        let mut too_long = parts(&[kind], 8, 10);
+        too_long[2..4].copy_from_slice(&300_u16.to_le_bytes());
+        assert_eq!(is_refused(too_long), is_wrong, "{kind:?}");
+    }
 }
 
 #[test]

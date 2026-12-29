@@ -37,6 +37,13 @@ const LATER_TRIES: Rests = Rests {
     after_address: 10,
 };
 
+/// The first moment after a rest that begins now. A [`Moment`] leaves out parts of a thousandth of a
+/// second: what happened at 100.99 is told as 100. So the rest gets one more, or it could end before
+/// the device has had its time.
+fn end_of_rest(now: Moment, rest: Moment) -> Moment {
+    now + rest + 1
+}
+
 /// The steps, in their order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -134,7 +141,7 @@ pub(super) struct DeviceSteps {
     rests: Rests,
     /// The next step, or the one that waits for its answer.
     stage: Stage,
-    /// Nothing is done before this moment.
+    /// Nothing is done before this moment. See [`end_of_rest`].
     rest_until: Moment,
     /// How fast it talks. Before the port was reset this is not certain.
     pub(super) speed: Option<Speed>,
@@ -208,7 +215,7 @@ impl DeviceSteps {
         if let Stage::PortComesBack { has_ended, .. } = &mut self.stage {
             *has_ended |= state.has_reset_news();
             if *has_ended && state.has_device() && state.is_on() && !state.is_being_reset() {
-                self.rest_until = now + self.rests.after_reset;
+                self.rest_until = end_of_rest(now, self.rests.after_reset);
                 self.port_is_on(state);
             }
         }
@@ -347,7 +354,7 @@ impl DeviceSteps {
                 Stage::GiveAddress
             }
             (Stage::GiveAddress, Answer::Done) => {
-                self.rest_until = now + self.rests.after_address;
+                self.rest_until = end_of_rest(now, self.rests.after_address);
                 Stage::AskForMessageSize
             }
             (Stage::SetMessageSize, Answer::Done) => Stage::AskWhatItIs,

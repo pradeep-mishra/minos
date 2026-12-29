@@ -410,9 +410,14 @@ impl Findings {
         self.change_controller(number, |finding| {
             finding.result = ControllerResult::Failed(failure);
         });
+        self.keyboards_stop(number, failure.reason);
+    }
+
+    /// Nothing more comes from any keyboard of a controller, unless it is made ready again.
+    pub(super) fn keyboards_stop(&mut self, controller: u8, reason: Reason) {
         for port in 0..=u8::MAX {
-            if self.device_mut(number, port).is_ready_keyboard() {
-                self.reading_failed(number, port, failure.reason);
+            if self.device_mut(controller, port).is_ready_keyboard() {
+                self.reading_failed(controller, port, reason);
             }
         }
     }
@@ -467,6 +472,13 @@ impl Findings {
             device.is_late = now >= PROMPT_LIMIT;
             device.keyboard = (result == DeviceResult::Ready).then_some(KeyboardFinding::NEW);
         });
+        // On a finished screen only a keyboard's own row goes on saying how it is.
+        let failure = match result {
+            DeviceResult::Ready => None,
+            DeviceResult::Failed { failure, .. } => Some(failure.reason),
+            _ => return,
+        };
+        self.change_keyboard(controller, port, |keyboard| keyboard.failure = failure);
     }
 
     /// A report came from a keyboard.

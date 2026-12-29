@@ -29,13 +29,22 @@ const LAST_NO_KEY: u8 = 3;
 /// all that wait are taken each time, so this is far more than ever comes together.
 const MOST_WAITING: usize = 256;
 
+/// What waits to be dealt with.
+#[derive(Clone, Copy, Debug)]
+enum Waiting {
+    /// A report whose codes were not passed on yet.
+    Report(Report),
+    /// Reading the keyboard went wrong after the reports before this one.
+    Stopped,
+}
+
 /// The keys of all USB keyboards.
 #[derive(Debug)]
 pub(super) struct Keys {
     /// What is held down on each keyboard, as far as its codes were passed on.
     held: [[Report; MOST_PLACES]; MOST_CONTROLLERS],
-    /// Reports whose codes were not passed on yet, in a ring, with where each came from.
-    waiting: [(KeySource, Report); MOST_WAITING],
+    /// What was not dealt with yet, in a ring, with the keyboard each thing came from.
+    waiting: [(KeySource, Waiting); MOST_WAITING],
     /// The oldest of them.
     first: usize,
     /// How many wait.
@@ -49,7 +58,7 @@ impl Keys {
     pub(super) const fn new() -> Keys {
         Keys {
             held: [[NOTHING_HELD; MOST_PLACES]; MOST_CONTROLLERS],
-            waiting: [(KeySource::Ps2, NOTHING_HELD); MOST_WAITING],
+            waiting: [(KeySource::Ps2, Waiting::Stopped); MOST_WAITING],
             first: 0,
             count: 0,
             repeating: Repeating::new(),
@@ -60,26 +69,33 @@ impl Keys {
     /// simple form counts.
     pub(super) fn add_report(&mut self, from: KeySource, bytes: &[u8]) {
         if let Some(&report) = bytes.first_chunk() {
-            self.add(from, report);
+            self.add(from, Waiting::Report(report));
         }
     }
 
     /// Lets go of all keys of a keyboard, because no more reports will come from it.
     pub(super) fn let_go_of_all(&mut self, from: KeySource) {
-        self.add(from, NOTHING_HELD);
+        self.add(from, Waiting::Report(NOTHING_HELD));
     }
 
-    /// Puts a report behind the others. If there is no room, the oldest is dropped: every report
+    /// Reading a keyboard went wrong and is begun anew. A report may be lost, perhaps the one that
+    /// lets go of the key that is held, so that key must not go on typing. Which keys are down says
+    /// the next report.
+    pub(super) fn reading_stopped(&mut self, from: KeySource) {
+        self.add(from, Waiting::Stopped);
+    }
+
+    /// Puts something behind the others. If there is no room, the oldest is dropped: every report
     /// says all that is down, so the next one of that keyboard puts right what was missed.
-    fn add(&mut self, from: KeySource, report: Report) {
+    fn add(&mut self, from: KeySource, what: Waiting) {
         if self.count == MOST_WAITING {
             self.drop_first();
         }
-        self.waiting[(self.first + self.count) % MOST_WAITING] = (from, report);
+        self.waiting[(self.first + self.count) % MOST_WAITING] = (from, what);
         self.count += 1;
     }
 
-    /// Takes the oldest report away.
+    /// Takes the oldest thing away.
     fn drop_first(&mut self) {
         self.first = (self.first + 1) % MOST_WAITING;
         self.count -= 1;
@@ -90,7 +106,12 @@ impl Keys {
     pub(super) fn next_codes(&mut self, now: Moment) -> Option<(KeySource, KeyCodes)> {
         self.repeating.look(now);
         while self.count > 0 {
-            let (from, report) = self.waiting[self.first];
+            let (from, what) = self.waiting[self.first];
+            let Waiting::Report(report) = what else {
+                self.repeating.keyboard_stopped(from);
+                self.drop_first();
+                continue;
+            };
             let Some(change) = self
                 .held_by(from)
                 .and_then(|held| take_next_change(held, report))

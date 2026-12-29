@@ -479,6 +479,151 @@ fn a_controller_that_hangs_again_keeps_the_keyboards_it_has() {
     assert_eq!(rows[1], "taking back an order: no answer in time.");
 }
 
+/// The rows of the test copy about a port, in both of its tables.
+fn rows_of_port(pc: &Pc, name: &str) -> Vec<String> {
+    let words = pc.read().words;
+    let rows = words.iter().map(|row| row.trim_start_matches(['>', ' ']));
+    rows.filter(|row| row.starts_with(&format!("{name} ")))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn after_the_extra_reset_nothing_untrue_is_said_of_a_keyboard() {
+    /// When port 2, with the good keyboard, comes back after the extra reset.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Back {
+        InTime,
+        Late,
+        Never,
+        AndIsRefused,
+    }
+    for back in [Back::InTime, Back::Late, Back::Never, Back::AndIsRefused] {
+        let mut controller = that_hangs(1);
+        controller.port(1).comes_back_after = Some(300);
+        let mut pc = Pc::new(vec![controller], Ps2::Silent).with_screen(1280, 800);
+        pc.run_for(3000);
+        assert_eq!(pc.minos.opening_message(), Some(Message::DeviceFailed));
+        assert_eq!(rows_of_port(&pc, "1-2").len(), 2, "it is ready at first");
+        match back {
+            Back::InTime => {}
+            Back::Late => pc.controller().port(2).comes_back_after = Some(1500),
+            Back::Never => pc.controller().port(2).comes_back_after = None,
+            Back::AndIsRefused => pc.controller().goes_wrong(9, Wrong::Code(4), |order| {
+                matches!(order, Order::GiveAddress { port: 2, .. })
+            }),
+        }
+        // While the controller is being reset, the keyboard is not ready.
+        let resets = |pc: &Pc| {
+            pc.controllers[0]
+                .orders_like(|order| matches!(order, Order::Reset))
+                .len()
+        };
+        while resets(&pc) < 2 {
+            pc.look();
+        }
+        let failed = "1-2      0 times    Reading failed: the port did not come back.";
+        assert_eq!(rows_of_port(&pc, "1-2")[1], failed, "{back:?}");
+
+        pc.run_to_finish();
+        let words = pc.read().words.join("\n");
+        let rows = rows_of_port(&pc, "1-2");
+        let message = pc.minos.opening_message();
+        let count = usize::from(matches!(back, Back::InTime | Back::Late));
+        assert!(
+            words.contains(&format!("USB keyboards ready: {count}.")),
+            "{back:?}: {words}"
+        );
+        match back {
+            Back::InTime | Back::Late => {
+                assert_eq!(rows[1], "1-2      no key data has arrived yet", "{back:?}");
+                assert_eq!(message, None, "{back:?}");
+                assert_eq!(type_a(&mut pc, 2), "a");
+            }
+            Back::Never => {
+                assert_eq!(rows[1], failed);
+                assert_eq!(message, Some(Message::KeyboardFailed));
+            }
+            Back::AndIsRefused => {
+                assert!(rows[0].contains("Failed 4, port 00000603"), "{rows:?}");
+                assert_eq!(rows.len(), 1);
+                assert_eq!(message, Some(Message::DeviceFailed));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_test_copy_does_not_finish_while_an_order_is_being_taken_back() {
+    // The third and last try hangs. The keyboard beside it is ready, until the reset 5 seconds on.
+    let mut controller = controller_with(&[(1, Device::mouse()), (2, Device::legion_keyboard())]);
+    controller.goes_wrong(2, Wrong::Code(4), |order| {
+        matches!(order, Order::GiveAddress { port: 1, .. })
+    });
+    controller.goes_wrong(1, Wrong::Silence, |order| {
+        matches!(order, Order::GiveAddress { port: 1, .. })
+    });
+    controller.takes_back_after = None;
+    let mut pc = Pc::new(vec![controller], Ps2::Silent).with_screen(1280, 800);
+    pc.run_for(3000);
+    pc.controller().port(2).comes_back_after = None;
+    // Nothing is said to be over while it is not.
+    let words = pc.read().words.join("\n");
+    let step = "> Now          Controller 1: taking back an order";
+    assert!(words.contains(step), "{words}");
+    pc.run_to_finish();
+    let words = pc.read().words.join("\n");
+    assert!(words.contains("USB keyboards ready: 0."), "{words}");
+}
+
+#[test]
+fn a_finished_photo_stays_true_when_the_controller_is_reset_later() {
+    // Reading one keyboard goes wrong long after minos has finished, and its repair hangs for ever.
+    // The other keyboard, on port 2, was well until the reset.
+    for (comes_back, is_refused) in [(true, false), (true, true), (false, false)] {
+        let mut controller =
+            controller_with(&[(1, Device::legion_lights()), (2, Device::legion_keyboard())]);
+        controller.takes_back_after = None;
+        controller.goes_wrong(1, Wrong::Silence, |order| {
+            matches!(order, Order::ClearKeyChannel { .. })
+        });
+        let mut pc = Pc::new(vec![controller], Ps2::Silent).with_screen(1280, 800);
+        pc.run_to_finish();
+        assert_eq!(type_a(&mut pc, 2), "a");
+        if !comes_back {
+            pc.controller().port(2).comes_back_after = None;
+        }
+        if is_refused {
+            pc.controller().goes_wrong(9, Wrong::Code(4), |order| {
+                matches!(order, Order::GiveAddress { port: 2, .. })
+            });
+        }
+        pc.controller().stop_reading(1, 4);
+        pc.run_for(1000);
+        let row = |pc: &Pc, name| rows_of_port(pc, name)[1].clone();
+        let hung = "1-1      0 times    Reading failed: no answer in time.";
+        assert_eq!(row(&pc, "1-1"), hung);
+        pc.run_for(8000);
+        if comes_back && !is_refused {
+            assert_eq!(type_a(&mut pc, 2), "a");
+            let typed = "1-2      4 times    00 00 04 00 00 00 00 00      a";
+            assert_eq!(row(&pc, "1-2"), typed);
+        } else {
+            let reason = if comes_back {
+                "the connection broke"
+            } else {
+                "the port did not come back"
+            };
+            let failed = format!("1-2      2 times    Reading failed: {reason}.");
+            assert_eq!(row(&pc, "1-2"), failed);
+        }
+        // The one that hung is made ready again too.
+        assert_eq!(type_a(&mut pc, 1), "a");
+        let typed = "1-1      2 times    00 00 04 00 00 00 00 00      a";
+        assert_eq!(row(&pc, "1-1"), typed);
+    }
+}
+
 #[test]
 fn answers_nobody_waits_for_change_nothing() {
     let mut pc = Pc::new(vec![with_keyboard()], PS2);

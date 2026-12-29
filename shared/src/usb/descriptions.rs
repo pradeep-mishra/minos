@@ -4,9 +4,12 @@
 //! and its kind. A keyboard may also be a mouse and have extra keys: then it has several parts
 //! ("interfaces"), and each part has its own kind and its own channels.
 //!
-//! Nothing a device says is trusted. An answer that is too short, says that a piece runs past the
-//! end, or that a piece has no length and would so repeat without end, makes no sense and is
-//! refused. The numbers in brackets are sections of the USB 2.0 standard.
+//! Nothing a device says is trusted. An answer whose pieces run past its end, or that has a piece
+//! without a length and would so repeat without end, makes no sense and is refused. So is one that
+//! is shorter than it says itself, with one exception: a keyboard whose part came whole is used. If
+//! none came, the keyboard may stand in what is missing, so the device is tried again.
+//!
+//! The numbers in brackets are sections of the USB 2.0 standard.
 
 use super::{LONGEST_ANSWER, Speed};
 
@@ -184,7 +187,8 @@ impl Parts {
     /// Reads what came: the head, then the parts, each followed by what belongs to it (9.6.3).
     /// Nothing if it makes no sense.
     pub(super) fn read(description: &[u8]) -> Option<Parts> {
-        length_of_parts(description)?;
+        let asked_for = usize::from(length_of_parts(description)?);
+        let is_short = description.len() < asked_for;
         let mut parts = Parts {
             kinds: Kinds::NONE,
             key_part: None,
@@ -198,9 +202,13 @@ impl Parts {
                 .split_at_checked(length.into())
                 .filter(|(piece, _)| piece.len() >= 2)
             else {
-                // Only a description that was too long to be read whole may end in mid-piece.
-                let was_cut = description.len() == LONGEST_ANSWER && length >= 2;
-                return was_cut.then_some(parts);
+                // Only one that is not all there may end in mid-piece: it came too short, or was too
+                // long to be read whole.
+                let was_cut = is_short || description.len() == LONGEST_ANSWER;
+                if was_cut && length >= 2 {
+                    break;
+                }
+                return None;
             };
             match piece[1] {
                 piece::PART => {
@@ -229,7 +237,8 @@ impl Parts {
             }
             rest = after;
         }
-        Some(parts)
+        // What is missing may be the keyboard.
+        (!is_short || parts.key_part.is_some()).then_some(parts)
     }
 }
 

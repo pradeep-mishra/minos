@@ -307,6 +307,8 @@ pub struct Controller {
     sent: Vec<Sent>,
     /// The next number for a device.
     next_device: u8,
+    /// The numbers that were given out and not given back.
+    numbers_held: Vec<u8>,
 }
 
 /// An answer that can be kept.
@@ -348,6 +350,7 @@ impl Controller {
             under_way: None,
             sent: Vec::new(),
             next_device: 1,
+            numbers_held: Vec::new(),
         }
     }
 
@@ -504,6 +507,7 @@ impl Controller {
                 assert_eq!(self.state, State::Stopping);
                 self.enter(State::Resetting, now);
                 self.under_way = None;
+                self.numbers_held.clear();
                 for port in &mut self.ports {
                     port.device = port.device.as_ref().map(Device::unplugged);
                     port.state = HAS_POWER;
@@ -601,6 +605,9 @@ impl Controller {
                 if let Order::Ask { place, .. } | Order::Tell { place, .. } = order {
                     self.device_at(place).is_halted = matches!(reply, Reply::Code(_));
                 }
+                if let (Order::GiveAddress { place, .. }, Reply::Done) = (order, &reply) {
+                    self.device_at(place).address_since = after.map(|time| now + time);
+                }
                 self.under_way = Some((order, after.map(|time| now + time), reply));
                 return;
             }
@@ -630,6 +637,7 @@ impl Controller {
             Order::AskForDeviceNumber { port } => {
                 assert!(usize::from(port) <= self.ports.len());
                 self.next_device += 1;
+                self.numbers_held.push(self.next_device - 1);
                 Reply::DeviceNumber(self.next_device - 1)
             }
             Order::GiveAddress {
@@ -647,8 +655,9 @@ impl Controller {
                 let Some(device) = &mut port.device else {
                     return Reply::Code(4);
                 };
-                // It needs 10 ms after its port's reset (USB 2.0, 7.1.7.5).
-                if !is_on || device.on_since.is_none_or(|since| now < since + 10) {
+                // It needs 10 ms after its port's reset (USB 2.0, 7.1.7.5). minos's clock leaves
+                // out parts of a ms, so the port may have come on almost 1 ms after `since`.
+                if !is_on || device.on_since.is_none_or(|since| now <= since + 10) {
                     return Reply::Code(4);
                 }
                 assert_eq!(speed, device.speed);
@@ -662,7 +671,6 @@ impl Controller {
                 device.place = Some(place);
                 device.number = number;
                 device.told_size = message_size;
-                device.address_since = Some(now);
                 Reply::Done
             }
             Order::SetMessageSize { place, size } => {
@@ -671,8 +679,8 @@ impl Controller {
             }
             Order::Ask { place, request } => {
                 let device = self.device_at(place);
-                // It needs 2 ms after it got its address (USB 2.0, 9.2.6.3).
-                if device.address_since.is_none_or(|since| now < since + 2) {
+                // It needs 2 ms after it got its address (USB 2.0, 9.2.6.3), counted as above.
+                if device.address_since.is_none_or(|since| now <= since + 2) {
                     return Reply::Code(4);
                 }
                 match device.answer(request) {
@@ -720,6 +728,9 @@ impl Controller {
                 Reply::Done
             }
             Order::GiveBack { device: number, .. } => {
+                let held = self.numbers_held.iter().position(|held| *held == number);
+                let held = held.expect("a number is given back that no device has");
+                self.numbers_held.remove(held);
                 for device in self
                     .ports
                     .iter_mut()

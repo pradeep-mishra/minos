@@ -118,3 +118,36 @@ fn a_pause_never_types_a_key_that_may_have_been_let_go() {
     pc.run_for(39);
     assert_eq!(pc.typed, "a");
 }
+
+#[test]
+fn a_held_key_stops_repeating_when_reading_begins_anew() {
+    let mut pc = pc();
+    hold(&mut pc, 0, &[A], 700);
+    // The connection breaks, and in that moment the key is let go: that report never comes.
+    pc.controller().stop_reading(1, 4);
+    pc.typed.clear();
+    pc.run_for(3000);
+    assert_eq!(pc.typed, "");
+    // Reading goes on. A key that is still down types nothing by itself, a new one does.
+    assert_eq!(hold(&mut pc, 0, &[A], 1000), "");
+    assert_eq!(hold(&mut pc, 0, &[A, 5], 100), "b");
+    hold(&mut pc, 0, &[], 10);
+    assert_eq!(hold(&mut pc, 0, &[A], 100), "a");
+
+    // The same when the key went down in the very moment before.
+    hold(&mut pc, 0, &[], 10);
+    pc.typed.clear();
+    pc.controller().send(1, &report(0, &[A]));
+    pc.controller().stop_reading(1, 4);
+    pc.run_for(3000);
+    assert_eq!(pc.typed, "a");
+
+    // A key held on another keyboard goes on.
+    hold(&mut pc, 0, &[], 10);
+    pc.controller().send(2, &report(0, &[5]));
+    pc.run_for(700);
+    pc.controller().stop_reading(1, 4);
+    pc.typed.clear();
+    pc.run_for(1000);
+    assert!(pc.typed.starts_with("bb"));
+}

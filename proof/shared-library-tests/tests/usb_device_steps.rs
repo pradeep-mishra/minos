@@ -294,7 +294,9 @@ fn three_tries_and_the_later_ones_are_slower() {
         }
     }
 
-    // 100 ms before a later try, 50 ms after the reset, 10 ms after the address.
+    // 100 ms before a later try, 50 ms after the reset, 10 ms after the address. For the first try
+    // the standard's 10 and 2 ms. minos counts whole ms, and what counts as the same one may have
+    // come almost 1 ms later, so it rests for one more.
     let mut pc = pc_with(Device::legion_keyboard());
     pc.controller().goes_wrong(1, Wrong::Code(4), |order| {
         asks(order, 1, |length| length == 8)
@@ -312,10 +314,10 @@ fn three_tries_and_the_later_ones_are_slower() {
     let addresses = times(|order| matches!(order, Order::GiveAddress { .. }));
     let questions = times(|order| asks(order, 1, |length| length == 8));
     // The played port needs 50 ms for its reset, the controller 2 ms for each order.
-    assert_eq!(numbers[0] - resets[0], 50 + 10);
-    assert_eq!(numbers[1] - resets[1], 50 + 50);
-    assert_eq!(questions[0] - addresses[0], 2 + 2);
-    assert_eq!(questions[1] - addresses[1], 2 + 10);
+    assert_eq!(numbers[0] - resets[0], 50 + 11);
+    assert_eq!(numbers[1] - resets[1], 50 + 51);
+    assert_eq!(questions[0] - addresses[0], 2 + 3);
+    assert_eq!(questions[1] - addresses[1], 2 + 11);
     assert_eq!(resets[1] - questions[0], 2 + 100);
 }
 

@@ -62,6 +62,11 @@ impl Repeating {
             .filter(|(its_keyboard, its_codes, _)| (*its_keyboard, *its_codes) != (from, codes));
     }
 
+    /// It is not known any more what is held on a keyboard.
+    pub(super) fn keyboard_stopped(&mut self, from: KeySource) {
+        self.key = self.key.filter(|(its_keyboard, ..)| *its_keyboard != from);
+    }
+
     /// The codes of the held key, if it is time for it to type again. Counted from now, not from
     /// when it was due: a late look must not be made up for by typing twice.
     pub(super) fn next(&mut self, now: Moment) -> Option<(KeySource, KeyCodes)> {

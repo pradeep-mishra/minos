@@ -362,6 +362,13 @@ impl ControllerSteps {
         }
     }
 
+    /// Whether an order is being taken back, or will be next. If the controller does not give it
+    /// back, its reset follows, and no keyboard on it is ready any more.
+    pub(super) fn is_taking_back(&self) -> bool {
+        let takes_back = |under_way: UnderWay| under_way.order == Order::TakeBack;
+        self.hangs || self.must_take_back || self.under_way.is_some_and(takes_back)
+    }
+
     /// Whether a device that was there before the reset may still come back.
     fn is_expecting(&self, now: Moment) -> bool {
         !self.expected.is_empty() && now < self.stage_since + COME_BACK_LIMIT
@@ -636,6 +643,10 @@ impl ControllerSteps {
         }
         self.was_reset_again = true;
         self.forget_devices(around);
+        // Whether they come back is not known yet. Until one does, this is true of it.
+        around
+            .findings
+            .keyboards_stop(self.number, Reason::PortDidNotComeBack);
         for port in self.port_numbers() {
             let known = *self.port(port);
             if known.state.has_device() {
@@ -1074,9 +1085,9 @@ impl ControllerSteps {
                 self.port_mut(port).is_settled = true;
             }
             Progress::Failed(failure) => {
-                if steps.device != 0 {
-                    self.slots[slot].is_over = true;
-                }
+                // If the device was pulled out, its number may have gone back already.
+                let slot = &mut self.slots[slot];
+                slot.is_over = slot.device != 0;
                 self.failed_try = Some((port, failure));
                 let is_gone = self.is_tried_one_gone;
                 let known = self.port_mut(port);
@@ -1116,6 +1127,7 @@ impl ControllerSteps {
             self.give_keyboard_up(place, Reason::of_code(code), around);
         } else {
             slot.repair = Repair::TellDevice(around.now + REST_BEFORE_READING_ON);
+            around.keys.reading_stopped(self.key_source(place));
         }
     }
 

@@ -734,7 +734,9 @@ impl UsbDecisions {
 
     /// Whether everything was tried, so that minos only listens for devices that come late.
     fn is_all_tried(&self, now: Moment) -> bool {
-        self.controllers_are_all_tried(now) && self.ps2_is_settled(now)
+        self.controllers_are_all_tried(now)
+            && self.ps2_is_settled(now)
+            && !self.controllers.iter().any(ControllerSteps::is_taking_back)
     }
 
     /// Whether the test copy has finished looking: all is tried and no port has changed for 2
