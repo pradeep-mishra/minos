@@ -8,17 +8,17 @@ Times and answers no emulator gives are tested on the Mac, in the shared library
 import itertools
 import re
 import time
+from contextlib import contextmanager
 
 from checks import s1, s2, s6
 from checks.s1 import OPENING
 from kit.checks import PROGRAMS, Failure, Stage, check, expect_equal
-from kit.emulator import START_LIMIT, key_for
+from kit.emulator import START_LIMIT, Emulator, key_for
 from kit.picture import Picture
 from kit.project import readme_command
-from kit.screen import EMPTY_ROW, MARK, TYPED, differences, line, prompt
+from kit.screen import EMPTY_ROW, MARK, QUIET, line, prompt, read
 from kit.usb import (
     MORE_PORTS,
-    NO_GUARD,
     NO_PS2,
     USB_TEST,
     OneKeyboard,
@@ -26,6 +26,7 @@ from kit.usb import (
     controller_rows,
     device,
     device_rows,
+    display_of,
     finished_screen,
     guard_row,
     in_columns,
@@ -176,7 +177,8 @@ def usb_requests(run, evidence):
         session = s2.Session(pc)
         session.echo("a")
         asked = requests_of_minos(record)
-    evidence.save("requests.txt", "\n".join(f"{one.hex(' ')}  {sent.hex(' ')}" for one, sent in asked).encode())
+    listed = [f"{request.hex(' ')}  {sent.hex(' ')}" for request, sent in asked]
+    evidence.save("requests.txt", "\n".join(listed).encode())
     descriptions = [request for request, _ in asked if request[1] == 6]
     expect_equal(
         "The descriptions minos asked for: the device's twice, that of its parts twice",
@@ -345,11 +347,6 @@ def readmes_controller(ports, after=None):
     )
 
 
-def expect_screen(pc, name, expected):
-    """Waits until the whole screen is this one, and keeps its picture."""
-    pc.expect(name, expected)
-
-
 @s7_check("usb-test-copy", "the test copy's whole screen, and what it says about each key")
 def usb_test_copy(run, evidence):
     """A keyboard, a tablet and the stick. No key is pressed until it has finished."""
@@ -365,7 +362,7 @@ def usb_test_copy(run, evidence):
             """Compares the screen after some keys: what the lines of both keyboards say."""
             rows = [keyboard_row("PS/2", *ps2), keyboard_row("1-6", *usb)]
             controllers = readmes_controller([1, 6, 7])
-            expect_screen(pc, name, finished_screen(controllers, devices, rows, ready=1))
+            pc.expect(name, finished_screen(controllers, devices, rows, ready=1))
 
         wait_until_finished(pc)
         shows("finished", (), ())
@@ -390,16 +387,253 @@ def usb_test_copy(run, evidence):
             keyboard_row("1-6", 10, problem="pulled out"),
         ]
         controllers = readmes_controller([1, 6, 7])
-        expect_screen(pc, "pulled-out", finished_screen(controllers, devices, rows, ready=1))
+        pc.expect("pulled-out", finished_screen(controllers, devices, rows, ready=1))
 
 
-MANY = [
-    (keyboard("k1", bus="more.0", port=1), KEYBOARD_KIND),
-    (device("usb-mouse", bus="more.0", port=2), ("0627:0001", "high", "3.1.2", "No keyboard")),
-    (device("usb-tablet", bus="more.0", port=3), ("0627:0001", "high", "3.0.0", "May be a keyboard")),
-    (device("usb-hub", bus="more.0", port=4), ("0409:55aa", "full", "9.0.0", "No keyboard")),
-    (keyboard("k2", speed=2, bus="more.0", port=5), ("0627:0001", "high", "3.1.1", "Ready as a keyboard")),
-    (device("usb-wacom-tablet", bus="more.0", port=6), None),
-    (device("usb-ccid", bus="more.0", port=7), None),
-    (device("usb-mouse", usb_version=1, bus="more.0", port=8), ("0627:0001", "full", "3.1.2", "No keyboard")),
-]
+def expect_nothing_more(pc, seconds):
+    """Fails if the screen changes within this time."""
+    before = pc.picture()
+    time.sleep(seconds)
+    pc.save_look(f"{seconds}-seconds-later")
+    if pc.picture() != before:
+        raise Failure(f"The screen changed within {seconds} seconds.")
+
+
+MOUSE = ("0627:0001", "full", "3.1.2", "No keyboard")
+CARD_READER = ("08e6:4433", "full", "11.0.0", "No keyboard")
+FASTER_KEYBOARD = ("0627:0001", "high", "3.1.1", "Ready as a keyboard")
+"""Three more of the emulator's devices, in the lower part of the columns."""
+
+
+def on_more(port, words):
+    """The words for a device, put on a port of the controller `MORE_PORTS` adds."""
+    return [*words[:-1], f"{words[-1]},bus=more.0,port={port}"]
+
+
+def name_on_more(port):
+    """What minos calls that port. The controller counts its 15 fast ports first."""
+    return f"2-{15 + port}"
+
+
+def second_controller(in_use):
+    """The rows of the controller with 30 ports. The list of those in use takes two rows if it is
+    long."""
+    ports = [15 + port for port in in_use]
+    words, below = ports_in_use(ports), []
+    while len(words) > 67:
+        cut = words.rindex(" ", 0, 68)
+        below.append(words[:cut])
+        words = words[cut + 1 :]
+    return controller_rows(2, "00:03.0", "1b36:000d", "Ready, 30 ports", *below, words)
+
+
+STAYS_FOR = 300
+"""Seconds after which a finished screen must be the same, without a key."""
+
+
+@s7_check("usb-photo-large", "eight more devices at 2560x1600, and the same screen 5 minutes later")
+def usb_photo_large(run, evidence):
+    """Of every kind the emulator offers, on a controller of their own."""
+    devices = [
+        (keyboard("one"), KEYBOARD_KIND),
+        (device("usb-mouse", usb_version=1), MOUSE),
+        (device("usb-tablet"), ("0627:0001", "high", "3.0.0", "May be a keyboard")),
+        (device("usb-hub"), ("0409:55aa", "full", "9.0.0", "No keyboard")),
+        (keyboard("two", speed=2), FASTER_KEYBOARD),
+        (device("usb-wacom-tablet"), ("056a:0000", "full", "3.1.2", "No keyboard")),
+        (device("usb-ccid"), CARD_READER),
+        (device("usb-mouse"), ("0627:0001", "high", "3.1.2", "No keyboard")),
+    ]
+    words = [*MORE_PORTS, *s2.size_words(2560, 1600)]
+    rows = list(STICK)
+    for port, (its_words, shown) in enumerate(devices, 1):
+        words += on_more(port, its_words)
+        rows += device_rows(name_on_more(port), *shown)
+    keyboards = [keyboard_row(name) for name in ("PS/2", name_on_more(1), name_on_more(5))]
+    controllers = [*readmes_controller([1]), *second_controller(range(1, 9))]
+    with start_test_copy(run, evidence, *words) as pc:
+        screen = wait_until_finished(pc)
+        pc.expect("all-there", finished_screen(controllers, rows, keyboards, ready=2))
+        expect_equal("Rows on the screen, of letters 16x32", 43, screen.row_count)
+        expect_nothing_more(pc, STAYS_FOR)
+
+
+@s7_check("usb-photo-crowded", "14 devices at 1280x800: the count of those left out is right")
+def usb_photo_crowded(run, evidence):
+    """The two keyboards stand last, and must be there all the same."""
+    kinds = [(device("usb-ccid"), CARD_READER), (device("usb-mouse", usb_version=1), MOUSE)] * 5
+    kinds += [(device("usb-tablet"), ("0627:0001", "high", "3.0.0", "May be a keyboard"))]
+    kinds += [(keyboard("one"), KEYBOARD_KIND), (keyboard("two", speed=2), FASTER_KEYBOARD)]
+    words = list(MORE_PORTS)
+    all_rows = [STICK]
+    for port, (its_words, shown) in enumerate(kinds, 1):
+        words += on_more(port, its_words)
+        all_rows.append(device_rows(name_on_more(port), *shown))
+    keyboards = [keyboard_row(name) for name in ("PS/2", name_on_more(12), name_on_more(13))]
+    controllers = [*readmes_controller([1]), *second_controller(range(1, 14))]
+    with start_test_copy(run, evidence, *words) as pc:
+        screen = wait_until_finished(pc)
+        # Which of those that are no keyboard are shown is minos's choice. How many is not: as many
+        # as fit.
+        shown = [rows for rows in all_rows if rows[0] in screen.rows]
+        left_out = [rows for rows in all_rows if rows[0] not in screen.rows]
+        if any("No keyboard" not in rows[0].words for rows in left_out):
+            raise Failure("A device that is or may be a keyboard was left out.")
+        count = line((f"{len(left_out)} more devices are left out.", QUIET))
+        devices = [*itertools.chain(*shown), count]
+        expected = finished_screen(controllers, devices, keyboards, ready=2)
+        pc.expect("some-left-out", expected)
+        expect_equal("Rows used", screen.row_count, len(expected))
+
+
+def plug_in(pc, name):
+    """Plugs a USB keyboard in while the PC runs. Its display is there already."""
+    settings = {"id": name, "display": display_of(name), "usb_version": 1}
+    pc.ask("device_add", driver="usb-kbd", **settings)
+
+
+@s7_check("usb-photo-plugged-in-late", "a keyboard plugged in while minos listens counts")
+def usb_photo_plugged_in_late(run, evidence):
+    """And one plugged in once minos has finished changes nothing on the screen."""
+    displays = [device("bochs-display", id=display_of(name)) for name in ("usb", "later")]
+    with start_test_copy(run, evidence, *itertools.chain(*displays)) as pc:
+        listening = in_columns(
+            (0, 13), [("Now", QUIET), ("All ports: listening for late devices", MARK)], mark=True
+        )
+        pc.wait_for("minos to listen", lambda screen: listening in screen.rows, START_LIMIT)
+        plug_in(pc, "usb")
+        screen = wait_until_finished(pc)
+        # It comes 1 to 2 seconds after the start, so it may or may not be late.
+        numbers, speed, kinds, result = KEYBOARD_KIND
+        if any("a keyboard, late" in row.words for row in screen.rows):
+            result += ", late"
+        devices = [*STICK, *device_rows("1-6", numbers, speed, kinds, result)]
+        rows = [keyboard_row("PS/2"), keyboard_row("1-6")]
+        controllers = readmes_controller([1], after=[1, 6])
+        pc.expect("listed", finished_screen(controllers, devices, rows, ready=1))
+        plug_in(pc, "later")
+        expect_nothing_more(pc, 5)
+        OneKeyboard(pc, "usb").press("a")
+        rows[1] = keyboard_row("1-6", 2, "00 00 04 00 00 00 00 00", "a")
+        pc.expect("the-first-still-types", finished_screen(controllers, devices, rows, ready=1))
+
+
+@s7_check("usb-photo-controllers", "an empty second controller, an old one, a guard that is off")
+def usb_photo_controllers(run, evidence):
+    """The emulator's memory guard is off unless somebody switches it on. A keyboard types all the
+    same."""
+    words = [*device("ich9-usb-ehci1"), *device("qemu-xhci"), *device("intel-iommu")]
+    controllers = [
+        *readmes_controller([1, 6]),
+        *controller_rows(2, "00:04.0", "1b36:000d", "Ready, 8 ports", ports_in_use([])),
+        *controller_rows(3, "00:03.0", "8086:293a", "A kind minos does not use"),
+    ]
+    guard = [guard_row(0xFED90000, "00000000/0", "Off")]
+    with start_test_copy(run, evidence, *words, *on_readmes("one")) as pc:
+        wait_until_finished(pc)
+        devices = [*STICK, *device_rows("1-6", *KEYBOARD_KIND)]
+        rows = [keyboard_row("PS/2"), keyboard_row("1-6")]
+        pc.expect("finished", finished_screen(controllers, devices, rows, ready=1, guard=guard))
+
+
+def on_readmes(name):
+    """A keyboard on the README's own controller, for a PC with more than one."""
+    words = keyboard(name)
+    return [*words[:-1], f"{words[-1]},bus=usb-bus.0"]
+
+
+@contextmanager
+def with_another_stick(run, evidence, change):
+    """Starts the test copy in a PC whose controller or stick is another one. Words added to the
+    README's command cannot take either away. So the emulator is asked for the words it was started
+    with, and started again with some of them changed."""
+    with start_test_copy(run, evidence) as pc:
+        listed = run.command(["ps", "-ww", "-o", "command=", "-p", str(pc.process.pid)]).stdout
+    words = listed.split()
+    for name in ("-qmp", "-display"):  # The kit adds these itself.
+        place = words.index(name)
+        del words[place : place + 2]
+    for old, new in change.items():
+        expect_equal(f"How often the emulator was given {old}", 1, words.count(old))
+        words[words.index(old)] = new
+    with Emulator(words, run.project, str(run.new_folder()), evidence) as pc:
+        yield pc
+
+
+@s7_check("usb-photo-nothing", "a PC with nothing on USB, and one without a USB 3 controller")
+def usb_photo_nothing(run, evidence):
+    """In the first minos starts from a built-in disk, in the second from a USB 2 controller."""
+    stick = "usb-storage,drive=stick,bootindex=0"
+    ps2 = [keyboard_row("PS/2")]
+    disk = {stick: "nvme,drive=stick,serial=1,bootindex=0"}
+    with with_another_stick(run, evidence, disk) as pc:
+        wait_until_finished(pc)
+        nothing = [line("Nothing is plugged into USB.")]
+        pc.expect("nothing", finished_screen(readmes_controller([]), nothing, ps2, ready=0))
+    with with_another_stick(run, evidence, {"qemu-xhci": "usb-ehci"}) as pc:
+        wait_until_finished(pc)
+        controllers = [
+            *controller_rows(1, "00:02.0", "8086:24cd", "A kind minos does not use"),
+            line("This PC has no USB 3 controller."),
+        ]
+        pc.expect("no-controller", finished_screen(controllers, None, ps2, ready=0))
+
+
+# On the Mac.
+
+
+@check(
+    "usb-screens-drawn-on-the-mac",
+    "S7",
+    "every chosen picture of the test copy, the messages and the crash, drawn and compared",
+    stage=Stage.ON_THE_MAC,
+    reached_by=("Cargo.toml", "Cargo.lock", "shared/", "proof/shared-library-tests/"),
+)
+def usb_screens_drawn_on_the_mac(run, evidence):
+    """The shared library's tests play a PC like the Legion and compare each screen with the picture
+    that was chosen for it. Here they also leave their pictures, for whoever wants to look."""
+    folder = run.new_folder()
+    tests = ["cargo", "test", "-p", "shared-library-tests", "--test", "usb_test_screen"]
+    result = run.command(["env", f"MINOS_PICTURE_FOLDER={folder}", *tests])
+    if result.returncode != 0:
+        raise Failure(result.stdout)
+    expected = run.project / "proof" / "shared-library-tests" / "tests" / "chosen_screens"
+    drawn = sorted(folder.glob("*.ppm"))
+    for file in drawn:
+        picture = Picture.from_ppm(file.read_bytes())
+        evidence.save(f"{file.stem}.png", picture.to_png())
+        # Read once more by the kit's own reader, which knows nothing of the tests'.
+        chosen = (expected / f"{file.stem}.txt").read_text().partition("---\n")[0].rstrip()
+        expect_equal(f"The words of {file.stem}", chosen, read(picture).words())
+    names = {file.stem for file in expected.glob("*.txt")}
+    expect_equal("The pictures", names, {file.stem for file in drawn})
+
+
+@check(
+    "usb-readme",
+    "S7",
+    "the README's part about USB keyboards, the test copy and both messages",
+    stage=Stage.ON_THE_MAC,
+    reached_by=("README.md",),
+)
+def usb_readme(run, evidence):
+    """Looks for what S7 asks the README to say. Whether it reads well is for the reviewer."""
+    file = run.project / "README.md"
+    words = " ".join(file.read_text().split())
+    for phrase in [
+        NO_KEYBOARD[0].words.strip(),
+        "minos could not make a USB keyboard ready.",
+        "minos could not make a USB device ready.",
+        "minos could not start a USB controller.",
+        "image/minos-usb-test.img",
+        "boot protocol",
+        "Press the A key three times",
+        "photograph the screen again",
+    ]:
+        if phrase not in words:
+            raise Failure(f'The README lacks "{phrase}".')
+    for gone in ["USB keyboards do not work", "minos does not support it. Switch off"]:
+        if gone in words:
+            raise Failure(f'The README still says "{gone}".')
+    readme_command(USB_TEST, file)
+    evidence.note("found", "all phrases")

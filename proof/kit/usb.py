@@ -1,5 +1,5 @@
-"""USB for the checks: keyboards that are typed on one at a time, other devices, the USB test copy and
-what its screen must hold, and the emulator's record of what minos asked a keyboard.
+"""USB for the checks: keyboards that are typed on one at a time, other devices, the USB test copy
+and what its screen must hold, and the emulator's record of what minos asked a keyboard.
 
 A key sent to the emulator goes to whichever keyboard it thinks best. So each USB keyboard here is
 tied to a display of its own, which nobody looks at: keys sent to that display reach only it. Keys
@@ -54,8 +54,8 @@ NO_PS2 = ["-machine", "i8042=off"]
 """Words that take the PC's PS/2 part away, and its keyboard with it."""
 
 MORE_PORTS = device("qemu-xhci", id="more", p2=15, p3=15)
-"""Words that add a second controller, with 30 ports. The README's own has 8, and the emulator adds a
-hub by itself when they run out. Its devices are put on `bus="more.0"`."""
+"""Words that add a second controller, with 30 ports. The README's own has 8, and the emulator adds
+a hub by itself when they run out. Its devices are put on `bus="more.0"`."""
 
 
 # Keys for one keyboard.
@@ -258,8 +258,8 @@ def guard_row(address, state, result, failed=False):
 
 
 def finished_screen(controllers, devices, keyboards, ready, guard=NO_GUARD, ps2=True):
-    """The whole screen of a test copy that has finished. The first two are lists of rows; with
-    none for the devices the PC has no controller for them, and their table is left out."""
+    """The whole screen of a test copy that has finished. The first three are lists of rows. No list
+    for the devices stands for a PC without a controller for them: their table is left out."""
     answer = "Answers" if ps2 else "Does not answer"
     screen = [
         line(("minos", TYPED), " USB test copy"),
@@ -274,16 +274,14 @@ def finished_screen(controllers, devices, keyboards, ready, guard=NO_GUARD, ps2=
     if devices is not None:
         heads = ("Port", "Device", "Speed", "Kinds", "Result")
         screen += [in_columns(DEVICES, [(head, QUIET) for head in heads]), *devices, EMPTY_ROW]
-    if keyboards:
-        heads = ("Keyboard", "Data came", "Last numbers", "minos understood")
-        screen += [in_columns(KEYBOARDS, [(head, QUIET) for head in heads]), *keyboards, EMPTY_ROW]
+    heads = ("Keyboard", "Data came", "Last numbers", "minos understood")
+    screen.append(in_columns(KEYBOARDS, [(head, QUIET) for head in heads]))
+    screen += [*(keyboards or [line("No keyboard is ready.")]), EMPTY_ROW]
+    press_a = ["Photograph this screen, press the ", ("A", TYPED), " key 3 times,"]
+    press_a.append(" photograph it again.")
     return screen + [
         line(f"{FINISHED} USB keyboards ready: {ready}."),
-        line(
-            "Photograph this screen, press the ",
-            ("A", TYPED),
-            " key 3 times, photograph it again.",
-        ),
+        line(*press_a) if keyboards else line("Photograph this screen."),
         line("To switch this PC off, hold the power button until it goes dark."),
     ]
 
@@ -295,8 +293,9 @@ RECORD_HEAD = 24
 ENTRY_HEAD = struct.Struct("<IIII")
 """What the record's own form ("pcap") puts before each entry: two of time, two of length."""
 MESSAGE = struct.Struct("<QcBBBHcc")
-"""How each entry begins, in the form Linux records USB in: its number, whether something is asked or
-answered, the sort of channel, the channel, the device, the bus, and whether a request is in it."""
+"""How each entry begins, in the form Linux records USB in: its number, whether something is asked
+or answered, the sort of channel, the channel, the device, the bus, whether a request is in it, and
+whether data is."""
 REQUEST_PLACE = 40
 """Where the 8 bytes of the request stand in an entry."""
 DATA_PLACE = 64
